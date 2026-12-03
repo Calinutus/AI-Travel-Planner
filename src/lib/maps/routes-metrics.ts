@@ -1,15 +1,22 @@
 import type { TravelMode } from "@/lib/schemas/itinerary";
-import { getMapsServerKey, type VerifiedPlace } from "./places-verify";
+import {
+  getMapsServerKey,
+  haversineDistanceMeters,
+  type MapsDiagnostic,
+  type VerifiedPlace,
+} from "./places-verify";
 
 const ROUTES_COMPUTE_URL =
   "https://routes.googleapis.com/directions/v2:computeRoutes";
 
 export interface RouteLegMetric {
+  travelMode: TravelMode;
   distanceMeters: number;
   distanceText: string;
   durationSeconds: number;
   durationText: string;
   encodedPolyline?: string;
+  isApproximate?: boolean;
 }
 
 export interface DayRouteMetrics {
@@ -17,11 +24,12 @@ export interface DayRouteMetrics {
   legsBeforeStop: Array<RouteLegMetric | undefined>;
 }
 
-function formatDistance(meters: number): string {
+function formatDistance(meters: number, approximate = false): string {
+  const prefix = approximate ? "~" : "";
   if (meters < 1000) {
-    return `${Math.round(meters)} m`;
+    return `${prefix}${Math.max(50, Math.round(meters))} m`;
   }
-  return `${(meters / 1000).toFixed(1)} km`;
+  return `${prefix}${(meters / 1000).toFixed(1)} km`;
 }
 
 function parseDurationSeconds(duration: string | undefined): number {
@@ -53,13 +61,50 @@ function mapTravelMode(mode: TravelMode): "TRANSIT" | "WALK" | "DRIVE" {
   }
 }
 
-async function computeSingleLeg(
+export function estimateLegFromCoordinates(
+  origin: { lat: number; lng: number },
+  destination: { lat: number; lng: number },
+  travelMode: TravelMode
+): RouteLegMetric {
+  const straightMeters = haversineDistanceMeters(
+    origin.lat,
+    origin.lng,
+    destination.lat,
+    destination.lng
+  );
+  const approxMeters = Math.max(60, Math.round(straightMeters * 1.25));
+  const speedMetersPerMin =
+    travelMode === "DRIVING" ? 550 : travelMode === "WALKING" ? 80 : 300;
+  const estSeconds = Math.max(
+    60,
+    Math.round((approxMeters / speedMetersPerMin) * 60)
+  );
+
+  return {
+    travelMode,
+    distanceMeters: approxMeters,
+    distanceText: formatDistance(approxMeters, true),
+    durationSeconds: estSeconds,
+    durationText: `~${formatDuration(estSeconds)}`,
+    isApproximate: true,
+  };
+}
+
+export async function computeLegMetric(
   origin: VerifiedPlace,
   destination: VerifiedPlace,
   travelMode: TravelMode,
-  apiKey: string
-): Promise<RouteLegMetric | undefined> {
+  diagnostic?: MapsDiagnostic
+): Promise<RouteLegMetric> {
+  const apiKey = getMapsServerKey();
   const routesTravelMode = mapTravelMode(travelMode);
+
+  if (!apiKey) {
+    if (diagnostic) {
+      diagnostic.keyMissing = true;
+    }
+    return estimateLegFromCoordinates(origin, destination, travelMode);
+  }
 
   try {
     const body: Record<string, unknown> = {
@@ -99,10 +144,15 @@ async function computeSingleLeg(
 
     if (!res.ok) {
       const errorBody = await res.text();
+      if (diagnostic) {
+        diagnostic.apiBlockedOrFailed =
+          res.status === 403 || res.status === 400;
+        diagnostic.lastError = `Routes API (${res.status}): ${errorBody}`;
+      }
       console.error(
         `[RoutesMetrics] HTTP ${res.status} (${routesTravelMode}) "${origin.displayName}" -> "${destination.displayName}": ${errorBody}`
       );
-      return undefined;
+      return estimateLegFromCoordinates(origin, destination, travelMode);
     }
 
     const data = (await res.json()) as {
@@ -114,53 +164,58 @@ async function computeSingleLeg(
     };
     const route = data.routes?.[0];
     if (!route || typeof route.distanceMeters !== "number") {
-      return undefined;
+      console.warn(
+        `[RoutesMetrics] Empty ${routesTravelMode} route for "${origin.displayName}" -> "${destination.displayName}". Using fallback.`
+      );
+      return estimateLegFromCoordinates(origin, destination, travelMode);
     }
 
     const durationSeconds = parseDurationSeconds(route.duration);
     return {
+      travelMode,
       distanceMeters: route.distanceMeters,
-      distanceText: formatDistance(route.distanceMeters),
+      distanceText: formatDistance(route.distanceMeters, false),
       durationSeconds,
       durationText: formatDuration(durationSeconds),
       encodedPolyline: route.polyline?.encodedPolyline,
+      isApproximate: false,
     };
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (diagnostic) {
+      diagnostic.apiBlockedOrFailed = true;
+      diagnostic.lastError = `Routes request error: ${msg}`;
+    }
     console.error(
       `[RoutesMetrics] Request error "${origin.displayName}" -> "${destination.displayName}":`,
       err
     );
-    return undefined;
+    return estimateLegFromCoordinates(origin, destination, travelMode);
   }
 }
 
 export async function computeDayRouteMetrics(
   places: Array<VerifiedPlace | null>,
-  travelMode: TravelMode
+  travelMode: TravelMode | Array<TravelMode | undefined>,
+  diagnostic?: MapsDiagnostic
 ): Promise<DayRouteMetrics> {
   const legsBeforeStop: Array<RouteLegMetric | undefined> = places.map(
     () => undefined
   );
   let totalDistanceMeters = 0;
 
-  const apiKey = getMapsServerKey();
-  if (!apiKey) {
-    console.error(
-      "[RoutesMetrics] Missing GOOGLE_MAPS_SERVER_KEY / GOOGLE_MAPS_API_KEY."
-    );
-    return { totalDistanceMeters, legsBeforeStop };
-  }
-
   for (let i = 1; i < places.length; i++) {
     const prev = places[i - 1];
     const curr = places[i];
     if (!prev || !curr) continue;
 
-    const leg = await computeSingleLeg(prev, curr, travelMode, apiKey);
-    if (leg) {
-      legsBeforeStop[i] = leg;
-      totalDistanceMeters += leg.distanceMeters;
-    }
+    const legMode: TravelMode = Array.isArray(travelMode)
+      ? travelMode[i] ?? "TRANSIT"
+      : travelMode;
+
+    const leg = await computeLegMetric(prev, curr, legMode, diagnostic);
+    legsBeforeStop[i] = leg;
+    totalDistanceMeters += leg.distanceMeters;
   }
 
   return { totalDistanceMeters, legsBeforeStop };

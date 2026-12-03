@@ -19,7 +19,7 @@ const PLACE_FIELD_MASK = [
 ].join(",");
 
 const BIAS_FIELD_MASK = "places.location,places.formattedAddress";
-const MAX_DISTANCE_FROM_CENTER_KM = 25;
+const MAX_DISTANCE_FROM_CENTER_KM = 15;
 
 export interface VerifiedPlace {
   id: string;
@@ -28,7 +28,7 @@ export interface VerifiedPlace {
   lat: number;
   lng: number;
   businessStatus?: string;
-  rating?: number;
+  rating: number;
   userRatingCount?: number;
   googleMapsUri?: string;
 }
@@ -51,6 +51,12 @@ export interface DestinationBias {
   resolvedCity: string;
 }
 
+export interface MapsDiagnostic {
+  keyMissing: boolean;
+  apiBlockedOrFailed: boolean;
+  lastError?: string;
+}
+
 export function getMapsServerKey(): string | null {
   const env = getEnv();
   return (
@@ -61,14 +67,14 @@ export function getMapsServerKey(): string | null {
   );
 }
 
-function haversineKm(
+export function haversineDistanceMeters(
   lat1: number,
   lng1: number,
   lat2: number,
   lng2: number
 ): number {
   const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const R = 6371;
+  const R = 6371000;
   const dLat = toRad(lat2 - lat1);
   const dLng = toRad(lng2 - lng1);
   const a =
@@ -81,12 +87,18 @@ function haversineKm(
 }
 
 export async function resolveDestinationBias(
-  destination: string
+  destination: string,
+  diagnostic?: MapsDiagnostic
 ): Promise<DestinationBias | undefined> {
   const resolvedCity = resolvePrimaryCity(destination);
   const apiKey = getMapsServerKey();
 
   if (!apiKey) {
+    if (diagnostic) {
+      diagnostic.keyMissing = true;
+      diagnostic.lastError =
+        "GOOGLE_MAPS_API_KEY / GOOGLE_MAPS_SERVER_KEY is not configured.";
+    }
     console.error(
       "[PlacesVerify] Missing GOOGLE_MAPS_SERVER_KEY / GOOGLE_MAPS_API_KEY."
     );
@@ -109,6 +121,10 @@ export async function resolveDestinationBias(
 
     if (!res.ok) {
       const errText = await res.text();
+      if (diagnostic) {
+        diagnostic.apiBlockedOrFailed = res.status === 403 || res.status === 400;
+        diagnostic.lastError = `Places API (${res.status}): ${errText}`;
+      }
       console.error(
         `[PlacesVerify] Destination lookup failed (${res.status}) for "${resolvedCity}": ${errText}`
       );
@@ -128,6 +144,11 @@ export async function resolveDestinationBias(
 
     return undefined;
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (diagnostic) {
+      diagnostic.apiBlockedOrFailed = true;
+      diagnostic.lastError = `Places network error: ${msg}`;
+    }
     console.error(
       `[PlacesVerify] Network error resolving "${resolvedCity}":`,
       err
@@ -142,11 +163,23 @@ function isWideRegionRequest(destination: string): boolean {
   );
 }
 
+function isWithinCityRadius(
+  lat: number,
+  lng: number,
+  destination: string,
+  bias?: DestinationBias
+): boolean {
+  if (!bias || isWideRegionRequest(destination)) return true;
+  const distanceKm =
+    haversineDistanceMeters(bias.lat, bias.lng, lat, lng) / 1000;
+  return distanceKm <= MAX_DISTANCE_FROM_CENTER_KM;
+}
+
 function isValidCandidate(
   place: RawPlaceResult,
   destination: string,
   bias?: DestinationBias,
-  minRating?: number
+  minRating = 4.0
 ): VerifiedPlace | null {
   if (!place.id || !place.displayName?.text || !place.formattedAddress) {
     return null;
@@ -173,17 +206,15 @@ function isValidCandidate(
     return null;
   }
 
-  if (bias && !isWideRegionRequest(destination)) {
-    const distanceKm = haversineKm(bias.lat, bias.lng, lat, lng);
-    if (distanceKm > MAX_DISTANCE_FROM_CENTER_KM) {
-      return null;
-    }
+  if (!isWithinCityRadius(lat, lng, destination, bias)) {
+    console.warn(
+      `[PlacesVerify] Rejected out-of-radius match "${place.displayName.text}" (> ${MAX_DISTANCE_FROM_CENTER_KM} km from ${bias?.resolvedCity ?? destination}).`
+    );
+    return null;
   }
 
-  if (typeof minRating === "number") {
-    if (typeof place.rating !== "number" || place.rating < minRating) {
-      return null;
-    }
+  if (typeof place.rating !== "number" || place.rating < minRating) {
+    return null;
   }
 
   return {
@@ -204,9 +235,13 @@ async function searchPlacesCandidates(params: {
   bias?: DestinationBias;
   minRating?: number;
   maxResultCount?: number;
+  diagnostic?: MapsDiagnostic;
 }): Promise<RawPlaceResult[]> {
   const apiKey = getMapsServerKey();
   if (!apiKey) {
+    if (params.diagnostic) {
+      params.diagnostic.keyMissing = true;
+    }
     console.error(
       "[PlacesVerify] GOOGLE_MAPS_SERVER_KEY / GOOGLE_MAPS_API_KEY is missing."
     );
@@ -247,6 +282,11 @@ async function searchPlacesCandidates(params: {
 
     if (!res.ok) {
       const errorText = await res.text();
+      if (params.diagnostic) {
+        params.diagnostic.apiBlockedOrFailed =
+          res.status === 403 || res.status === 400;
+        params.diagnostic.lastError = `Places API (${res.status}): ${errorText}`;
+      }
       console.error(
         `[PlacesVerify] HTTP ${res.status} for "${params.textQuery}": ${errorText}`
       );
@@ -254,8 +294,19 @@ async function searchPlacesCandidates(params: {
     }
 
     const data = (await res.json()) as { places?: RawPlaceResult[] };
-    return Array.isArray(data.places) ? data.places : [];
+    const places = Array.isArray(data.places) ? data.places : [];
+    if (places.length === 0) {
+      console.warn(
+        `[PlacesVerify] Empty places list returned for query: "${params.textQuery}"`
+      );
+    }
+    return places;
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (params.diagnostic) {
+      params.diagnostic.apiBlockedOrFailed = true;
+      params.diagnostic.lastError = `Places request error: ${msg}`;
+    }
     console.error(
       `[PlacesVerify] Fetch error for "${params.textQuery}":`,
       err
@@ -273,6 +324,7 @@ export interface VerifyWithFallbackInput {
   destination: string;
   bias?: DestinationBias;
   usedPlaceIds: Set<string>;
+  diagnostic?: MapsDiagnostic;
 }
 
 export interface VerifyWithFallbackResult {
@@ -283,19 +335,16 @@ export interface VerifyWithFallbackResult {
 export async function verifyAndHealPlace(
   input: VerifyWithFallbackInput
 ): Promise<VerifyWithFallbackResult> {
-  if (isGenericVenueName(input.venueName)) {
-    console.warn(
-      `[PlacesVerify] Rejected generic venue name: "${input.venueName}"`
-    );
-  } else {
+  if (!isGenericVenueName(input.venueName)) {
     const primaryCandidates = await searchPlacesCandidates({
       textQuery: input.searchQuery,
       bias: input.bias,
       maxResultCount: 4,
+      diagnostic: input.diagnostic,
     });
 
     for (const raw of primaryCandidates) {
-      const verified = isValidCandidate(raw, input.destination, input.bias);
+      const verified = isValidCandidate(raw, input.destination, input.bias, 4.0);
       if (verified && !input.usedPlaceIds.has(verified.id)) {
         input.usedPlaceIds.add(verified.id);
         return { place: verified, replacedFromOriginal: false };
@@ -307,10 +356,11 @@ export async function verifyAndHealPlace(
     textQuery: input.fallbackSearchQuery,
     bias: input.bias,
     maxResultCount: 4,
+    diagnostic: input.diagnostic,
   });
 
   for (const raw of fallbackCandidates) {
-    const verified = isValidCandidate(raw, input.destination, input.bias);
+    const verified = isValidCandidate(raw, input.destination, input.bias, 4.0);
     if (verified && !input.usedPlaceIds.has(verified.id)) {
       input.usedPlaceIds.add(verified.id);
       return { place: verified, replacedFromOriginal: true };
@@ -318,29 +368,32 @@ export async function verifyAndHealPlace(
   }
 
   const city = input.bias?.resolvedCity ?? resolvePrimaryCity(input.destination);
-  const categoryQuery = `${input.category} in ${input.neighborhood}, ${city}`;
-  const replacementCandidates = await searchPlacesCandidates({
-    textQuery: categoryQuery,
-    bias: input.bias,
-    minRating: 4.0,
-    maxResultCount: 8,
-  });
+  const queries = [
+    `${input.category} in ${input.neighborhood}, ${city}`,
+    `top ${input.category} in ${city}`,
+    `popular attractions in ${city}`,
+  ];
 
-  for (const raw of replacementCandidates) {
-    const verified = isValidCandidate(
-      raw,
-      input.destination,
-      input.bias,
-      4.0
-    );
-    if (verified && !input.usedPlaceIds.has(verified.id)) {
-      input.usedPlaceIds.add(verified.id);
-      return { place: verified, replacedFromOriginal: true };
+  for (const query of queries) {
+    const replacementCandidates = await searchPlacesCandidates({
+      textQuery: query,
+      bias: input.bias,
+      minRating: 4.0,
+      maxResultCount: 8,
+      diagnostic: input.diagnostic,
+    });
+
+    for (const raw of replacementCandidates) {
+      const verified = isValidCandidate(raw, input.destination, input.bias, 4.0);
+      if (verified && !input.usedPlaceIds.has(verified.id)) {
+        input.usedPlaceIds.add(verified.id);
+        return { place: verified, replacedFromOriginal: true };
+      }
     }
   }
 
   console.warn(
-    `[PlacesVerify] No verified operational place found for "${input.venueName}" in "${city}".`
+    `[PlacesVerify] Could not find an unused operational place >= 4.0★ for "${input.venueName}" in "${city}".`
   );
   return { place: null, replacedFromOriginal: false };
 }

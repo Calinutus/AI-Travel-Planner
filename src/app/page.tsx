@@ -6,6 +6,7 @@ import type {
   HydratedItinerary,
   HydratedStop,
 } from "@/lib/schemas/hydrated-itinerary";
+import type { TravelMode } from "@/lib/schemas/itinerary";
 import {
   TripConfigurator,
   type TripFormValues,
@@ -22,14 +23,141 @@ const INITIAL_VALUES: TripFormValues = {
   notes: "",
 };
 
+function parseTimeToMinutes(hhmm: string): number | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+  if (!match?.[1] || !match?.[2]) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (Number.isNaN(h) || Number.isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+    return null;
+  }
+  return h * 60 + m;
+}
+
+function formatMinutesToTime(totalMinutes: number): string {
+  const wrapped = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
+  const h = Math.floor(wrapped / 60);
+  const m = wrapped % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+function estimateLocalLeg(
+  prev: HydratedStop,
+  curr: HydratedStop,
+  mode: TravelMode
+): NonNullable<HydratedStop["legFromPreviousStop"]> {
+  const a = prev.place?.location;
+  const b = curr.place?.location;
+  let meters = 500;
+  if (a && b) {
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    const R = 6371000;
+    const dLat = toRad(b.lat - a.lat);
+    const dLng = toRad(b.lng - a.lng);
+    const sinA =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(a.lat)) *
+        Math.cos(toRad(b.lat)) *
+        Math.sin(dLng / 2) *
+        Math.sin(dLng / 2);
+    const straight = 2 * R * Math.atan2(Math.sqrt(sinA), Math.sqrt(1 - sinA));
+    meters = Math.max(60, Math.round(straight * 1.25));
+  }
+
+  const speedPerMin =
+    mode === "DRIVING" ? 550 : mode === "WALKING" ? 80 : 300;
+  const durationSeconds = Math.max(60, Math.round((meters / speedPerMin) * 60));
+  const mins = Math.max(1, Math.round(durationSeconds / 60));
+
+  return {
+    travelMode: mode,
+    distanceMeters: meters,
+    distanceText:
+      meters < 1000 ? `~${meters} m` : `~${(meters / 1000).toFixed(1)} km`,
+    durationSeconds,
+    durationText: `~${mins} min`,
+  };
+}
+
+function ensureLegsAndSequentialTimes(
+  stops: HydratedStop[],
+  fallbackMode: TravelMode,
+  anchorStartTime = "09:30"
+): HydratedStop[] {
+  if (stops.length === 0) return [];
+  const baseMinutes = parseTimeToMinutes(anchorStartTime) ?? 570;
+  let cursor = baseMinutes;
+
+  return stops.map((stop, idx) => {
+    if (idx === 0) {
+      const startStr = formatMinutesToTime(cursor);
+      cursor += stop.durationMinutes;
+      return {
+        ...stop,
+        suggestedStartTime: startStr,
+        legFromPreviousStop: null,
+      };
+    }
+
+    const prev = stops[idx - 1];
+    const mode = stop.legFromPreviousStop?.travelMode ?? fallbackMode;
+    const leg =
+      stop.legFromPreviousStop ??
+      (prev ? estimateLocalLeg(prev, stop, mode) : null);
+
+    const travelMins = leg ? Math.max(1, Math.round(leg.durationSeconds / 60)) : 8;
+    cursor += travelMins;
+    const startStr = formatMinutesToTime(cursor);
+    cursor += stop.durationMinutes;
+
+    return {
+      ...stop,
+      suggestedStartTime: startStr,
+      legFromPreviousStop: leg,
+    };
+  });
+}
+
+function summarizeDay(
+  day: HydratedDay,
+  stops: HydratedStop[],
+  totalDistanceMeters?: number
+): HydratedDay {
+  const dist =
+    typeof totalDistanceMeters === "number"
+      ? totalDistanceMeters
+      : stops.reduce(
+          (sum, s) => sum + (s.legFromPreviousStop?.distanceMeters ?? 0),
+          0
+        );
+  const activityMins = stops.reduce((sum, s) => sum + s.durationMinutes, 0);
+  const travelMins = stops.reduce(
+    (sum, s) =>
+      sum +
+      (s.legFromPreviousStop
+        ? Math.round(s.legFromPreviousStop.durationSeconds / 60)
+        : 0),
+    0
+  );
+
+  return {
+    ...day,
+    stops,
+    totalDistanceMeters: dist,
+    totalDurationMinutes: activityMins + travelMins,
+  };
+}
+
 export default function HomePage() {
   const [formValues, setFormValues] = useState<TripFormValues>(INITIAL_VALUES);
   const [lastSubmitted, setLastSubmitted] =
     useState<TripFormValues>(INITIAL_VALUES);
 
   const [itinerary, setItinerary] = useState<HydratedItinerary | null>(null);
+  const [mapsWarning, setMapsWarning] = useState<string | null>(null);
   const [editedDays, setEditedDays] = useState<HydratedDay[] | null>(null);
   const [hasEdits, setHasEdits] = useState(false);
+  const [loadingLegKey, setLoadingLegKey] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [loadingStep, setLoadingStep] = useState<0 | 1>(0);
@@ -48,6 +176,7 @@ export default function HomePage() {
     setLastSubmitted(values);
     setLoading(true);
     setError(null);
+    setMapsWarning(null);
 
     try {
       const response = await fetch("/api/plan", {
@@ -65,7 +194,7 @@ export default function HomePage() {
       });
 
       const payload = (await response.json()) as {
-        itinerary?: HydratedItinerary;
+        itinerary?: HydratedItinerary & { mapsWarning?: string };
         error?: string;
       };
 
@@ -73,8 +202,18 @@ export default function HomePage() {
         throw new Error(payload.error ?? "Failed to generate itinerary");
       }
 
-      setItinerary(payload.itinerary);
-      setEditedDays(payload.itinerary.days);
+      const normalizedDays = payload.itinerary.days.map((d) => {
+        const timed = ensureLegsAndSequentialTimes(
+          d.stops,
+          payload.itinerary!.travelMode,
+          d.stops[0]?.suggestedStartTime ?? "09:30"
+        );
+        return summarizeDay(d, timed, d.totalDistanceMeters);
+      });
+
+      setItinerary({ ...payload.itinerary, days: normalizedDays });
+      setMapsWarning(payload.itinerary.mapsWarning ?? null);
+      setEditedDays(normalizedDays);
       setHasEdits(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unexpected error");
@@ -83,8 +222,13 @@ export default function HomePage() {
     }
   }
 
-  async function refreshDayRoute(dayNumber: number, nextStops: HydratedStop[]) {
+  async function refreshDayRoute(
+    dayNumber: number,
+    nextStops: HydratedStop[],
+    anchorStartTime: string
+  ) {
     if (!itinerary) return;
+
     const pinnedPayload = nextStops
       .filter((s) => s.place?.location)
       .map((s) => ({
@@ -119,96 +263,239 @@ export default function HomePage() {
         } | null>;
       };
 
-      setEditedDays((prev) =>
-        prev
-          ? prev.map((d) => {
-              if (d.dayNumber !== dayNumber) return d;
-              const updatedStops = nextStops.map((stop, idx) => {
-                const leg = metrics.legsBeforeStop[idx];
-                return {
-                  ...stop,
-                  legFromPreviousStop: leg
-                    ? {
-                        travelMode: itinerary.travelMode,
-                        distanceMeters: leg.distanceMeters,
-                        distanceText: leg.distanceText,
-                        durationSeconds: leg.durationSeconds,
-                        durationText: leg.durationText,
-                      }
-                    : null,
-                };
-              });
-              const activityMins = updatedStops.reduce(
-                (acc, st) => acc + st.durationMinutes,
-                0
-              );
-              const travelMins = updatedStops.reduce(
-                (acc, st) =>
-                  acc +
-                  (st.legFromPreviousStop
-                    ? Math.round(st.legFromPreviousStop.durationSeconds / 60)
-                    : 0),
-                0
-              );
-              return {
-                ...d,
-                stops: updatedStops,
-                totalDistanceMeters: metrics.totalDistanceMeters,
-                totalDurationMinutes: activityMins + travelMins,
-              };
-            })
-          : prev
-      );
+      setEditedDays((prev) => {
+        if (!prev) return prev;
+        return prev.map((d) => {
+          if (d.dayNumber !== dayNumber) return d;
+          const merged = nextStops.map((stop, idx) => {
+            if (idx === 0) return { ...stop, legFromPreviousStop: null };
+            const apiLeg = metrics.legsBeforeStop[idx];
+            const prevStop = nextStops[idx - 1];
+            const mode = stop.legFromPreviousStop?.travelMode ?? itinerary.travelMode;
+            return {
+              ...stop,
+              legFromPreviousStop: apiLeg
+                ? {
+                    travelMode: mode,
+                    distanceMeters: apiLeg.distanceMeters,
+                    distanceText: apiLeg.distanceText,
+                    durationSeconds: apiLeg.durationSeconds,
+                    durationText: apiLeg.durationText,
+                  }
+                : stop.legFromPreviousStop ??
+                  (prevStop ? estimateLocalLeg(prevStop, stop, mode) : null),
+            };
+          });
+          const timed = ensureLegsAndSequentialTimes(
+            merged,
+            itinerary.travelMode,
+            anchorStartTime
+          );
+          return summarizeDay(d, timed, metrics.totalDistanceMeters);
+        });
+      });
     } catch {
-      // Keep optimistic stop order even if route refresh fails
+      // Keep optimistic order, legs, and times
     }
   }
 
-  function handleMoveStop(
+  function handleReorderStop(
     dayNumber: number,
-    stopIndex: number,
-    direction: "up" | "down"
+    sourceIndex: number,
+    targetIndex: number
   ) {
-    if (!editedDays) return;
-    const targetIndex = direction === "up" ? stopIndex - 1 : stopIndex + 1;
+    if (!editedDays || !itinerary || sourceIndex === targetIndex) return;
+
     let updatedStopsForDay: HydratedStop[] | null = null;
+    let anchorStart = "09:30";
 
     const nextDays = editedDays.map((day) => {
       if (day.dayNumber !== dayNumber) return day;
-      if (targetIndex < 0 || targetIndex >= day.stops.length) return day;
+      if (
+        sourceIndex < 0 ||
+        sourceIndex >= day.stops.length ||
+        targetIndex < 0 ||
+        targetIndex >= day.stops.length
+      ) {
+        return day;
+      }
 
-      const nextStops = [...day.stops];
-      const moved = nextStops[stopIndex];
+      anchorStart = day.stops[0]?.suggestedStartTime ?? "09:30";
+      const reordered = [...day.stops];
+      const [moved] = reordered.splice(sourceIndex, 1);
       if (!moved) return day;
+      reordered.splice(targetIndex, 0, moved);
 
-      nextStops.splice(stopIndex, 1);
-      nextStops.splice(targetIndex, 0, moved);
-      updatedStopsForDay = nextStops;
-      return { ...day, stops: nextStops };
+      const recomputedLegs = reordered.map((stop, idx) => {
+        if (idx === 0) return { ...stop, legFromPreviousStop: null };
+        const prev = reordered[idx - 1];
+        const mode = stop.legFromPreviousStop?.travelMode ?? itinerary.travelMode;
+        return {
+          ...stop,
+          legFromPreviousStop: prev
+            ? estimateLocalLeg(prev, stop, mode)
+            : stop.legFromPreviousStop ?? null,
+        };
+      });
+
+      const timed = ensureLegsAndSequentialTimes(
+        recomputedLegs,
+        itinerary.travelMode,
+        anchorStart
+      );
+      updatedStopsForDay = timed;
+      return summarizeDay(day, timed);
     });
 
     setEditedDays(nextDays);
     setHasEdits(true);
     if (updatedStopsForDay) {
-      void refreshDayRoute(dayNumber, updatedStopsForDay);
+      void refreshDayRoute(dayNumber, updatedStopsForDay, anchorStart);
     }
   }
 
   function handleRemoveStop(dayNumber: number, stopId: string) {
-    if (!editedDays) return;
+    if (!editedDays || !itinerary) return;
+
     let updatedStopsForDay: HydratedStop[] | null = null;
+    let anchorStart = "09:30";
 
     const nextDays = editedDays.map((day) => {
       if (day.dayNumber !== dayNumber) return day;
+      anchorStart = day.stops[0]?.suggestedStartTime ?? "09:30";
       const filtered = day.stops.filter((stop) => stop.id !== stopId);
-      updatedStopsForDay = filtered;
-      return { ...day, stops: filtered };
+
+      const recomputedLegs = filtered.map((stop, idx) => {
+        if (idx === 0) return { ...stop, legFromPreviousStop: null };
+        const prev = filtered[idx - 1];
+        const mode = stop.legFromPreviousStop?.travelMode ?? itinerary.travelMode;
+        return {
+          ...stop,
+          legFromPreviousStop: prev
+            ? estimateLocalLeg(prev, stop, mode)
+            : stop.legFromPreviousStop ?? null,
+        };
+      });
+
+      const timed = ensureLegsAndSequentialTimes(
+        recomputedLegs,
+        itinerary.travelMode,
+        anchorStart
+      );
+      updatedStopsForDay = timed;
+      return summarizeDay(day, timed);
     });
 
     setEditedDays(nextDays);
     setHasEdits(true);
     if (updatedStopsForDay) {
-      void refreshDayRoute(dayNumber, updatedStopsForDay);
+      void refreshDayRoute(dayNumber, updatedStopsForDay, anchorStart);
+    }
+  }
+
+  async function handleChangeLegMode(
+    dayNumber: number,
+    stopIndex: number,
+    mode: TravelMode
+  ) {
+    if (!editedDays || !itinerary || stopIndex <= 0) return;
+    const targetDay = editedDays.find((d) => d.dayNumber === dayNumber);
+    if (!targetDay) return;
+
+    const prevStop = targetDay.stops[stopIndex - 1];
+    const currStop = targetDay.stops[stopIndex];
+    if (!prevStop?.place?.location || !currStop?.place?.location) {
+      return;
+    }
+
+    const legKey = `${dayNumber}-${stopIndex}`;
+    setLoadingLegKey(legKey);
+
+    try {
+      const res = await fetch("/api/routes/leg", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          origin: {
+            placeId: prevStop.place.placeId,
+            displayName: prevStop.title,
+            formattedAddress: prevStop.place.formattedAddress,
+            lat: prevStop.place.location.lat,
+            lng: prevStop.place.location.lng,
+          },
+          destination: {
+            placeId: currStop.place.placeId,
+            displayName: currStop.title,
+            formattedAddress: currStop.place.formattedAddress,
+            lat: currStop.place.location.lat,
+            lng: currStop.place.location.lng,
+          },
+          travelMode: mode,
+        }),
+      });
+
+      let nextLeg: NonNullable<HydratedStop["legFromPreviousStop"]> =
+        estimateLocalLeg(prevStop, currStop, mode);
+
+      if (res.ok) {
+        const data = (await res.json()) as {
+          leg?: {
+            travelMode?: TravelMode;
+            distanceMeters: number;
+            distanceText: string;
+            durationSeconds: number;
+            durationText: string;
+          };
+        };
+        if (data.leg) {
+          nextLeg = {
+            travelMode: mode,
+            distanceMeters: data.leg.distanceMeters,
+            distanceText: data.leg.distanceText,
+            durationSeconds: data.leg.durationSeconds,
+            durationText: data.leg.durationText,
+          };
+        }
+      }
+
+      setEditedDays((prev) => {
+        if (!prev) return prev;
+        return prev.map((d) => {
+          if (d.dayNumber !== dayNumber) return d;
+          const anchorStart = d.stops[0]?.suggestedStartTime ?? "09:30";
+          const updatedStops = d.stops.map((st, idx) =>
+            idx === stopIndex ? { ...st, legFromPreviousStop: nextLeg } : st
+          );
+          const timed = ensureLegsAndSequentialTimes(
+            updatedStops,
+            itinerary.travelMode,
+            anchorStart
+          );
+          return summarizeDay(d, timed);
+        });
+      });
+      setHasEdits(true);
+    } catch {
+      const fallbackLeg = estimateLocalLeg(prevStop, currStop, mode);
+      setEditedDays((prev) => {
+        if (!prev) return prev;
+        return prev.map((d) => {
+          if (d.dayNumber !== dayNumber) return d;
+          const anchorStart = d.stops[0]?.suggestedStartTime ?? "09:30";
+          const updatedStops = d.stops.map((st, idx) =>
+            idx === stopIndex ? { ...st, legFromPreviousStop: fallbackLeg } : st
+          );
+          const timed = ensureLegsAndSequentialTimes(
+            updatedStops,
+            itinerary.travelMode,
+            anchorStart
+          );
+          return summarizeDay(d, timed);
+        });
+      });
+      setHasEdits(true);
+    } finally {
+      setLoadingLegKey(null);
     }
   }
 
@@ -246,6 +533,18 @@ export default function HomePage() {
           </div>
 
           <div className="min-w-0 space-y-5">
+            {mapsWarning && (
+              <div
+                role="status"
+                className="rounded-2xl border border-amber-400/30 bg-amber-950/35 px-4 py-3 text-xs text-amber-200"
+              >
+                <strong className="font-semibold text-amber-100">
+                  Maps Notice:
+                </strong>{" "}
+                {mapsWarning}
+              </div>
+            )}
+
             {error && (
               <div
                 role="alert"
@@ -326,9 +625,11 @@ export default function HomePage() {
               <ItineraryView
                 itinerary={itinerary}
                 days={editedDays}
+                loadingLegKey={loadingLegKey}
                 hasEdits={hasEdits}
-                onMoveStop={handleMoveStop}
+                onReorderStop={handleReorderStop}
                 onRemoveStop={handleRemoveStop}
+                onChangeLegMode={handleChangeLegMode}
                 onResetEdits={handleResetEdits}
               />
             ) : (

@@ -1,7 +1,9 @@
 import { generateDraftItinerary } from "./generate-draft";
 import {
+  haversineDistanceMeters,
   resolveDestinationBias,
   verifyAndHealPlace,
+  type MapsDiagnostic,
   type VerifiedPlace,
 } from "@/lib/maps/places-verify";
 import {
@@ -10,6 +12,7 @@ import {
 } from "@/lib/maps/routes-metrics";
 import {
   TripRequestSchema,
+  type TravelMode,
   type TripRequest,
 } from "@/lib/schemas/itinerary";
 import type {
@@ -18,9 +21,26 @@ import type {
   HydratedStop,
 } from "@/lib/schemas/hydrated-itinerary";
 
+function pickSmartLegMode(
+  prev: VerifiedPlace,
+  curr: VerifiedPlace,
+  preferredMode: TravelMode
+): TravelMode {
+  const straightMeters = haversineDistanceMeters(
+    prev.lat,
+    prev.lng,
+    curr.lat,
+    curr.lng
+  );
+  if (straightMeters <= 1200) {
+    return "WALKING";
+  }
+  return preferredMode;
+}
+
 export async function buildGroundedItinerary(
   rawRequest: unknown
-): Promise<HydratedItinerary> {
+): Promise<HydratedItinerary & { mapsWarning?: string }> {
   const parsedRequest = TripRequestSchema.safeParse(rawRequest);
   if (!parsedRequest.success) {
     throw new Error(
@@ -30,7 +50,14 @@ export async function buildGroundedItinerary(
 
   const request: TripRequest = parsedRequest.data;
   const draft = await generateDraftItinerary(request);
-  const destinationBias = await resolveDestinationBias(request.destination);
+  const diagnostic: MapsDiagnostic = {
+    keyMissing: false,
+    apiBlockedOrFailed: false,
+  };
+  const destinationBias = await resolveDestinationBias(
+    request.destination,
+    diagnostic
+  );
   const usedPlaceIds = new Set<string>();
 
   const hydratedDays: HydratedDay[] = [];
@@ -52,6 +79,7 @@ export async function buildGroundedItinerary(
         destination: request.destination,
         bias: destinationBias,
         usedPlaceIds,
+        diagnostic,
       });
 
       if (!check.place) {
@@ -65,9 +93,18 @@ export async function buildGroundedItinerary(
       });
     }
 
+    const places = verifiedEntries.map((entry) => entry.place);
+    const legModes: Array<TravelMode | undefined> = places.map((place, idx) => {
+      if (idx === 0 || !place) return undefined;
+      const prev = places[idx - 1];
+      if (!prev) return request.travelMode;
+      return pickSmartLegMode(prev, place, request.travelMode);
+    });
+
     const routeMetrics = await computeDayRouteMetrics(
-      verifiedEntries.map((entry) => entry.place),
-      request.travelMode
+      places,
+      legModes,
+      diagnostic
     );
 
     const stops: HydratedStop[] = verifiedEntries.map((entry, idx) => {
@@ -102,7 +139,7 @@ export async function buildGroundedItinerary(
         },
         legFromPreviousStop: leg
           ? {
-              travelMode: request.travelMode,
+              travelMode: leg.travelMode,
               distanceMeters: leg.distanceMeters,
               distanceText: leg.distanceText,
               durationSeconds: leg.durationSeconds,
@@ -135,6 +172,14 @@ export async function buildGroundedItinerary(
     });
   }
 
+  let mapsWarning: string | undefined;
+  if (diagnostic.keyMissing) {
+    mapsWarning =
+      "Google Maps API key is missing: venue grounding and route metrics used approximate fallbacks. Add GOOGLE_MAPS_API_KEY in .env.local.";
+  } else if (diagnostic.apiBlockedOrFailed) {
+    mapsWarning = `Google Maps API reported an error or restriction (${diagnostic.lastError ?? "check Places & Routes APIs in Google Cloud Console"}).`;
+  }
+
   return {
     id: `trip-${Date.now()}`,
     destination: request.destination,
@@ -144,5 +189,6 @@ export async function buildGroundedItinerary(
     budget: request.budget,
     pace: request.pace,
     days: hydratedDays,
+    ...(mapsWarning ? { mapsWarning } : {}),
   };
 }

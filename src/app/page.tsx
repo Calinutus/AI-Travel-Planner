@@ -2,17 +2,14 @@
 
 import { useState, type FormEvent } from "react";
 import type { HydratedItinerary } from "@/lib/schemas/hydrated-itinerary";
-import type { TravelMode } from "@/lib/schemas/itinerary";
-
-type BudgetOption = HydratedItinerary["budget"];
-type PaceOption = HydratedItinerary["pace"];
+import type { BudgetTier, Pace, TravelMode } from "@/lib/schemas/itinerary";
 
 export default function HomePage() {
   const [destination, setDestination] = useState("Tokyo");
   const [days, setDays] = useState(3);
   const [travelMode, setTravelMode] = useState<TravelMode>("TRANSIT");
-  const [budget, setBudget] = useState<BudgetOption>("moderate");
-  const [pace, setPace] = useState<PaceOption>("balanced");
+  const [budget, setBudget] = useState<BudgetTier>("moderate");
+  const [pace, setPace] = useState<Pace>("balanced");
   const [interestsInput, setInterestsInput] = useState("food, culture, architecture");
   const [notes, setNotes] = useState("");
 
@@ -85,11 +82,11 @@ export default function HomePage() {
         </label>
 
         <label className="flex flex-col gap-1 text-sm font-medium">
-          Days (1–14)
+          Days (1–7)
           <input
             type="number"
             min={1}
-            max={14}
+            max={7}
             required
             value={days}
             onChange={(e) => setDays(Number(e.target.value))}
@@ -104,10 +101,9 @@ export default function HomePage() {
             onChange={(e) => setTravelMode(e.target.value as TravelMode)}
             className="rounded-lg border border-neutral-300 px-3 py-2 font-normal"
           >
-            <option value="WALK">Walking</option>
+            <option value="WALKING">Walking</option>
             <option value="TRANSIT">Transit</option>
-            <option value="DRIVE">Driving</option>
-            <option value="BICYCLE">Bicycle</option>
+            <option value="DRIVING">Driving</option>
           </select>
         </label>
 
@@ -115,7 +111,7 @@ export default function HomePage() {
           Budget
           <select
             value={budget}
-            onChange={(e) => setBudget(e.target.value as BudgetOption)}
+            onChange={(e) => setBudget(e.target.value as BudgetTier)}
             className="rounded-lg border border-neutral-300 px-3 py-2 font-normal"
           >
             <option value="budget">Budget</option>
@@ -128,7 +124,7 @@ export default function HomePage() {
           Pace
           <select
             value={pace}
-            onChange={(e) => setPace(e.target.value as PaceOption)}
+            onChange={(e) => setPace(e.target.value as Pace)}
             className="rounded-lg border border-neutral-300 px-3 py-2 font-normal"
           >
             <option value="relaxed">Relaxed</option>
@@ -138,7 +134,7 @@ export default function HomePage() {
         </label>
 
         <label className="flex flex-col gap-1 text-sm font-medium">
-          Interests (comma-separated)
+          Interests (comma-separated, up to 8)
           <input
             type="text"
             value={interestsInput}

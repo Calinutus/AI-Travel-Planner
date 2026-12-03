@@ -45,37 +45,40 @@ export async function generateDraftItinerary(
   request: TripRequest
 ): Promise<AIDraftItinerary> {
   const env = getEnv();
-  if (!env.OPENAI_API_KEY) {
-    throw new Error("Missing OPENAI_API_KEY in environment configuration");
+  if (!env.GEMINI_API_KEY) {
+    throw new Error("Missing GEMINI_API_KEY in environment configuration");
   }
 
-  const response = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${env.OPENAI_API_KEY}`,
-    },
-    body: JSON.stringify({
-      model: "gpt-4o-mini",
-      temperature: 0.4,
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "system",
-          content:
-            "You are a precise travel planner assistant. Output only valid JSON that satisfies the requested schema.",
-        },
-        {
-          role: "user",
-          content: buildPrompt(request),
-        },
-      ],
-    }),
-  });
+  const response = await fetch(
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${env.GEMINI_API_KEY}`,
+      },
+      body: JSON.stringify({
+        model: "gemini-3.5-flash-lite",
+        temperature: 0.4,
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content:
+              "You are a precise travel planner assistant. Output only valid JSON that satisfies the requested schema.",
+          },
+          {
+            role: "user",
+            content: buildPrompt(request),
+          },
+        ],
+      }),
+    }
+  );
 
   if (!response.ok) {
     const errorBody = await response.text();
-    throw new Error(`OpenAI API error (${response.status}): ${errorBody}`);
+    throw new Error(`Gemini API error (${response.status}): ${errorBody}`);
   }
 
   const data = (await response.json()) as {
@@ -84,7 +87,7 @@ export async function generateDraftItinerary(
   const rawContent = data.choices?.[0]?.message?.content;
 
   if (!rawContent) {
-    throw new Error("OpenAI returned an empty response");
+    throw new Error("Gemini returned an empty response");
   }
 
   const parsedJson: unknown = JSON.parse(rawContent);

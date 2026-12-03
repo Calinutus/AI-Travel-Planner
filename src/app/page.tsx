@@ -1,44 +1,66 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
-import type { HydratedItinerary } from "@/lib/schemas/hydrated-itinerary";
-import type { BudgetTier, Pace, TravelMode } from "@/lib/schemas/itinerary";
+import { useEffect, useState } from "react";
+import type {
+  HydratedDay,
+  HydratedItinerary,
+  HydratedStop,
+} from "@/lib/schemas/hydrated-itinerary";
+import {
+  TripConfigurator,
+  type TripFormValues,
+} from "@/components/planner/TripConfigurator";
+import { ItineraryView } from "@/components/planner/ItineraryView";
+
+const INITIAL_VALUES: TripFormValues = {
+  destination: "Târgu Mureș",
+  days: 3,
+  travelMode: "TRANSIT",
+  budget: "moderate",
+  pace: "balanced",
+  interests: ["Food", "Culture", "Architecture"],
+  notes: "",
+};
 
 export default function HomePage() {
-  const [destination, setDestination] = useState("Tokyo");
-  const [days, setDays] = useState(3);
-  const [travelMode, setTravelMode] = useState<TravelMode>("TRANSIT");
-  const [budget, setBudget] = useState<BudgetTier>("moderate");
-  const [pace, setPace] = useState<Pace>("balanced");
-  const [interestsInput, setInterestsInput] = useState("food, culture, architecture");
-  const [notes, setNotes] = useState("");
+  const [formValues, setFormValues] = useState<TripFormValues>(INITIAL_VALUES);
+  const [lastSubmitted, setLastSubmitted] =
+    useState<TripFormValues>(INITIAL_VALUES);
 
   const [itinerary, setItinerary] = useState<HydratedItinerary | null>(null);
+  const [editedDays, setEditedDays] = useState<HydratedDay[] | null>(null);
+  const [hasEdits, setHasEdits] = useState(false);
+
   const [loading, setLoading] = useState(false);
+  const [loadingStep, setLoadingStep] = useState<0 | 1>(0);
   const [error, setError] = useState<string | null>(null);
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  useEffect(() => {
+    if (!loading) {
+      setLoadingStep(0);
+      return;
+    }
+    const timer = setTimeout(() => setLoadingStep(1), 2200);
+    return () => clearTimeout(timer);
+  }, [loading]);
+
+  async function generatePlan(values: TripFormValues) {
+    setLastSubmitted(values);
     setLoading(true);
     setError(null);
-
-    const interests = interestsInput
-      .split(",")
-      .map((item) => item.trim())
-      .filter((item) => item.length > 0);
 
     try {
       const response = await fetch("/api/plan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          destination: destination.trim(),
-          days,
-          travelMode,
-          budget,
-          pace,
-          interests,
-          ...(notes.trim() ? { notes: notes.trim() } : {}),
+          destination: values.destination.trim(),
+          days: values.days,
+          travelMode: values.travelMode,
+          budget: values.budget,
+          pace: values.pace,
+          interests: values.interests,
+          ...(values.notes.trim() ? { notes: values.notes.trim() } : {}),
         }),
       });
 
@@ -52,6 +74,8 @@ export default function HomePage() {
       }
 
       setItinerary(payload.itinerary);
+      setEditedDays(payload.itinerary.days);
+      setHasEdits(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unexpected error");
     } finally {
@@ -59,178 +83,268 @@ export default function HomePage() {
     }
   }
 
+  async function refreshDayRoute(dayNumber: number, nextStops: HydratedStop[]) {
+    if (!itinerary) return;
+    const pinnedPayload = nextStops
+      .filter((s) => s.place?.location)
+      .map((s) => ({
+        placeId: s.place!.placeId,
+        displayName: s.title,
+        formattedAddress: s.place!.formattedAddress,
+        lat: s.place!.location.lat,
+        lng: s.place!.location.lng,
+        rating: s.place!.rating,
+        userRatingCount: s.place!.userRatingCount,
+        googleMapsUri: s.place!.googleMapsUri,
+      }));
+
+    try {
+      const res = await fetch("/api/routes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          travelMode: itinerary.travelMode,
+          stops: pinnedPayload,
+        }),
+      });
+      if (!res.ok) return;
+
+      const metrics = (await res.json()) as {
+        totalDistanceMeters: number;
+        legsBeforeStop: Array<{
+          distanceMeters: number;
+          distanceText: string;
+          durationSeconds: number;
+          durationText: string;
+        } | null>;
+      };
+
+      setEditedDays((prev) =>
+        prev
+          ? prev.map((d) => {
+              if (d.dayNumber !== dayNumber) return d;
+              const updatedStops = nextStops.map((stop, idx) => {
+                const leg = metrics.legsBeforeStop[idx];
+                return {
+                  ...stop,
+                  legFromPreviousStop: leg
+                    ? {
+                        travelMode: itinerary.travelMode,
+                        distanceMeters: leg.distanceMeters,
+                        distanceText: leg.distanceText,
+                        durationSeconds: leg.durationSeconds,
+                        durationText: leg.durationText,
+                      }
+                    : null,
+                };
+              });
+              const activityMins = updatedStops.reduce(
+                (acc, st) => acc + st.durationMinutes,
+                0
+              );
+              const travelMins = updatedStops.reduce(
+                (acc, st) =>
+                  acc +
+                  (st.legFromPreviousStop
+                    ? Math.round(st.legFromPreviousStop.durationSeconds / 60)
+                    : 0),
+                0
+              );
+              return {
+                ...d,
+                stops: updatedStops,
+                totalDistanceMeters: metrics.totalDistanceMeters,
+                totalDurationMinutes: activityMins + travelMins,
+              };
+            })
+          : prev
+      );
+    } catch {
+      // Keep optimistic stop order even if route refresh fails
+    }
+  }
+
+  function handleMoveStop(
+    dayNumber: number,
+    stopIndex: number,
+    direction: "up" | "down"
+  ) {
+    if (!editedDays) return;
+    const targetIndex = direction === "up" ? stopIndex - 1 : stopIndex + 1;
+    let updatedStopsForDay: HydratedStop[] | null = null;
+
+    const nextDays = editedDays.map((day) => {
+      if (day.dayNumber !== dayNumber) return day;
+      if (targetIndex < 0 || targetIndex >= day.stops.length) return day;
+
+      const nextStops = [...day.stops];
+      const moved = nextStops[stopIndex];
+      if (!moved) return day;
+
+      nextStops.splice(stopIndex, 1);
+      nextStops.splice(targetIndex, 0, moved);
+      updatedStopsForDay = nextStops;
+      return { ...day, stops: nextStops };
+    });
+
+    setEditedDays(nextDays);
+    setHasEdits(true);
+    if (updatedStopsForDay) {
+      void refreshDayRoute(dayNumber, updatedStopsForDay);
+    }
+  }
+
+  function handleRemoveStop(dayNumber: number, stopId: string) {
+    if (!editedDays) return;
+    let updatedStopsForDay: HydratedStop[] | null = null;
+
+    const nextDays = editedDays.map((day) => {
+      if (day.dayNumber !== dayNumber) return day;
+      const filtered = day.stops.filter((stop) => stop.id !== stopId);
+      updatedStopsForDay = filtered;
+      return { ...day, stops: filtered };
+    });
+
+    setEditedDays(nextDays);
+    setHasEdits(true);
+    if (updatedStopsForDay) {
+      void refreshDayRoute(dayNumber, updatedStopsForDay);
+    }
+  }
+
+  function handleResetEdits() {
+    if (!itinerary) return;
+    setEditedDays(itinerary.days);
+    setHasEdits(false);
+  }
+
   return (
-    <main className="mx-auto max-w-4xl px-4 py-10">
-      <h1 className="text-3xl font-bold tracking-tight">AI Travel Planner</h1>
-      <p className="mt-1 text-sm text-neutral-600">
-        Generate a structured itinerary and hydrate stops with Google Places & Routes.
-      </p>
-
-      <form
-        onSubmit={handleSubmit}
-        className="mt-6 grid gap-4 rounded-xl border border-neutral-200 p-6 shadow-sm sm:grid-cols-2"
-      >
-        <label className="flex flex-col gap-1 text-sm font-medium">
-          Destination
-          <input
-            type="text"
-            required
-            value={destination}
-            onChange={(e) => setDestination(e.target.value)}
-            className="rounded-lg border border-neutral-300 px-3 py-2 font-normal"
-          />
-        </label>
-
-        <label className="flex flex-col gap-1 text-sm font-medium">
-          Days (1–7)
-          <input
-            type="number"
-            min={1}
-            max={7}
-            required
-            value={days}
-            onChange={(e) => setDays(Number(e.target.value))}
-            className="rounded-lg border border-neutral-300 px-3 py-2 font-normal"
-          />
-        </label>
-
-        <label className="flex flex-col gap-1 text-sm font-medium">
-          Travel Mode
-          <select
-            value={travelMode}
-            onChange={(e) => setTravelMode(e.target.value as TravelMode)}
-            className="rounded-lg border border-neutral-300 px-3 py-2 font-normal"
-          >
-            <option value="WALKING">Walking</option>
-            <option value="TRANSIT">Transit</option>
-            <option value="DRIVING">Driving</option>
-          </select>
-        </label>
-
-        <label className="flex flex-col gap-1 text-sm font-medium">
-          Budget
-          <select
-            value={budget}
-            onChange={(e) => setBudget(e.target.value as BudgetTier)}
-            className="rounded-lg border border-neutral-300 px-3 py-2 font-normal"
-          >
-            <option value="budget">Budget</option>
-            <option value="moderate">Moderate</option>
-            <option value="luxury">Luxury</option>
-          </select>
-        </label>
-
-        <label className="flex flex-col gap-1 text-sm font-medium">
-          Pace
-          <select
-            value={pace}
-            onChange={(e) => setPace(e.target.value as Pace)}
-            className="rounded-lg border border-neutral-300 px-3 py-2 font-normal"
-          >
-            <option value="relaxed">Relaxed</option>
-            <option value="balanced">Balanced</option>
-            <option value="packed">Packed</option>
-          </select>
-        </label>
-
-        <label className="flex flex-col gap-1 text-sm font-medium">
-          Interests (comma-separated, up to 8)
-          <input
-            type="text"
-            value={interestsInput}
-            onChange={(e) => setInterestsInput(e.target.value)}
-            className="rounded-lg border border-neutral-300 px-3 py-2 font-normal"
-          />
-        </label>
-
-        <label className="flex flex-col gap-1 text-sm font-medium sm:col-span-2">
-          Notes (optional)
-          <input
-            type="text"
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            placeholder="e.g., vegetarian friendly, avoid long queues"
-            className="rounded-lg border border-neutral-300 px-3 py-2 font-normal"
-          />
-        </label>
-
-        <div className="sm:col-span-2">
-          <button
-            type="submit"
-            disabled={loading}
-            className="rounded-lg bg-neutral-900 px-4 py-2.5 text-sm font-medium text-white disabled:opacity-50"
-          >
-            {loading ? "Planning & Hydrating..." : "Generate Itinerary"}
-          </button>
+    <div className="min-h-screen bg-[#0B0D10] text-[#F8FAFC]">
+      <header className="border-b border-white/10 bg-[#0B0D10]/90 backdrop-blur">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-4 sm:px-6">
+          <div>
+            <h1 className="text-xl font-bold tracking-tight text-[#F8FAFC] sm:text-2xl">
+              AI Travel Planner
+            </h1>
+            <p className="text-xs text-[#94A3B8] sm:text-sm">
+              Structured day-by-day itineraries enriched with Google Places & Routes
+            </p>
+          </div>
         </div>
-      </form>
+      </header>
 
-      {error && (
-        <div className="mt-6 rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-800">
-          {error}
-        </div>
-      )}
-
-      {itinerary && (
-        <section className="mt-8 space-y-6">
-          <div className="rounded-xl border border-neutral-200 p-6">
-            <h2 className="text-2xl font-semibold">{itinerary.tripTitle}</h2>
-            <p className="mt-2 text-sm text-neutral-700">{itinerary.summary}</p>
+      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:py-8">
+        <div className="grid items-start gap-6 lg:grid-cols-[340px_minmax(0,1fr)]">
+          <div className="lg:sticky lg:top-6">
+            <TripConfigurator
+              values={formValues}
+              loading={loading}
+              hasItinerary={Boolean(itinerary)}
+              onChange={setFormValues}
+              onSubmit={generatePlan}
+            />
           </div>
 
-          {itinerary.days.map((day) => (
-            <div
-              key={day.dayNumber}
-              className="rounded-xl border border-neutral-200 p-6 space-y-4"
-            >
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h3 className="text-lg font-semibold">
-                  Day {day.dayNumber}: {day.theme}
-                </h3>
-                <span className="text-xs text-neutral-600">
-                  {day.neighborhoodFocus} · {day.totalDurationMinutes} min total ·{" "}
-                  {(day.totalDistanceMeters / 1000).toFixed(1)} km
-                </span>
-              </div>
+          <div className="min-w-0 space-y-5">
+            {error && (
+              <div
+                role="alert"
+                className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-red-400/30 bg-red-950/40 p-4 text-sm text-red-200"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="font-semibold text-red-100">
+                    Unable to generate itinerary
+                  </p>
+                  <p className="mt-1 break-words text-xs text-red-200/90">
+                    {error}
+                  </p>
+                </div>
 
-              <div className="space-y-3">
-                {day.stops.map((stop) => (
-                  <div
-                    key={stop.id}
-                    className="rounded-lg border border-neutral-100 bg-neutral-50 p-4"
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => generatePlan(lastSubmitted)}
+                    className="rounded-xl bg-red-500/25 px-3 py-1.5 text-xs font-semibold text-red-100 transition hover:bg-red-500/35 disabled:opacity-50"
                   >
-                    {stop.legFromPreviousStop && (
-                      <p className="mb-2 text-xs font-medium text-neutral-500">
-                        Travel from previous stop: {stop.legFromPreviousStop.durationText} (
-                        {stop.legFromPreviousStop.distanceText})
-                      </p>
-                    )}
-
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium">
-                        {stop.suggestedStartTime} · {stop.title}
-                      </span>
-                      <span className="text-xs text-neutral-600">
-                        {stop.durationMinutes} min ·{" "}
-                        {stop.isVerifiedPlace ? "Verified Place" : "Unverified"}
-                      </span>
-                    </div>
-
-                    <p className="mt-1 text-sm text-neutral-700">{stop.rationale}</p>
-
-                    {stop.place && (
-                      <p className="mt-1 text-xs text-neutral-600">
-                        {stop.place.formattedAddress}
-                        {stop.place.rating !== undefined ? ` · ★ ${stop.place.rating}` : ""}
-                      </p>
-                    )}
-                  </div>
-                ))}
+                    Retry
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setError(null)}
+                    aria-label="Dismiss error"
+                    className="rounded-xl px-2 py-1.5 text-xs text-red-200/80 hover:bg-white/10 hover:text-white"
+                  >
+                    Dismiss
+                  </button>
+                </div>
               </div>
-            </div>
-          ))}
-        </section>
-      )}
-    </main>
+            )}
+
+            {loading ? (
+              <div className="space-y-4 rounded-2xl border border-white/10 bg-[#13171E] p-6">
+                <div className="flex flex-wrap items-center gap-3 text-xs font-semibold">
+                  <span
+                    className={`inline-flex items-center gap-2 rounded-full px-3 py-1 ${
+                      loadingStep === 0
+                        ? "bg-sky-500/20 text-sky-300 ring-1 ring-sky-400/40"
+                        : "bg-emerald-500/15 text-emerald-300"
+                    }`}
+                  >
+                    {loadingStep === 0 ? "1. Drafting itinerary..." : "✓ Draft ready"}
+                  </span>
+                  <span className="text-[#64748B]">→</span>
+                  <span
+                    className={`inline-flex items-center gap-2 rounded-full px-3 py-1 ${
+                      loadingStep === 1
+                        ? "bg-sky-500/20 text-sky-300 ring-1 ring-sky-400/40"
+                        : "bg-white/5 text-[#94A3B8]"
+                    }`}
+                  >
+                    2. Verifying places & routes...
+                  </span>
+                </div>
+
+                <div className="space-y-3 pt-2 animate-pulse">
+                  <div className="h-6 w-2/3 rounded-lg bg-white/10" />
+                  <div className="h-4 w-full rounded-lg bg-white/5" />
+                  <div className="mt-4 space-y-3">
+                    {[1, 2, 3].map((item) => (
+                      <div
+                        key={item}
+                        className="rounded-xl border border-white/10 bg-[#1A202B] p-4 space-y-2.5"
+                      >
+                        <div className="h-4 w-1/3 rounded bg-white/10" />
+                        <div className="h-3 w-5/6 rounded bg-white/5" />
+                        <div className="h-3 w-1/2 rounded bg-white/5" />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : itinerary && editedDays ? (
+              <ItineraryView
+                itinerary={itinerary}
+                days={editedDays}
+                hasEdits={hasEdits}
+                onMoveStop={handleMoveStop}
+                onRemoveStop={handleRemoveStop}
+                onResetEdits={handleResetEdits}
+              />
+            ) : (
+              <div className="rounded-2xl border border-dashed border-white/15 bg-[#13171E]/60 p-10 text-center">
+                <h2 className="text-lg font-semibold text-[#F8FAFC]">
+                  Ready to plan your next trip
+                </h2>
+                <p className="mx-auto mt-1.5 max-w-md text-sm text-[#94A3B8]">
+                  Choose a quick preset on the left or customize your destination,
+                  travel mode, and interests to build a verified day-by-day plan.
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      </main>
+    </div>
   );
 }

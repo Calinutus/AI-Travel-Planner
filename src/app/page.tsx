@@ -14,7 +14,7 @@ import {
 import { ItineraryView } from "@/components/planner/ItineraryView";
 
 const INITIAL_VALUES: TripFormValues = {
-  destination: "Târgu Mureș",
+  destination: "Paris",
   days: 3,
   travelMode: "TRANSIT",
   budget: "moderate",
@@ -22,6 +22,7 @@ const INITIAL_VALUES: TripFormValues = {
   interests: ["Food", "Culture", "Architecture"],
   notes: "",
 };
+
 
 function parseTimeToMinutes(hhmm: string): number | null {
   const match = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());

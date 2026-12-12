@@ -1,6 +1,7 @@
 import { getEnv } from "@/lib/env";
 import {
   AIDraftItinerarySchema,
+  normalizeWhitespace,
   type AIDraftItinerary,
   type TripRequest,
 } from "@/lib/schemas/itinerary";
@@ -138,11 +139,11 @@ export function isGenericVenueName(name: string): boolean {
 }
 
 export function resolvePrimaryCity(destination: string): string {
-  const normalized = destination.trim();
-  if (/^mure[șşs](\s+county)?$/i.test(normalized)) {
+  const cleaned = normalizeWhitespace(destination);
+  if (/^mure[șşs](\s+county)?$/i.test(cleaned)) {
     return "Târgu Mureș";
   }
-  return normalized.split(",")[0]?.trim() || normalized;
+  return cleaned.split(",")[0]?.trim() || cleaned;
 }
 
 function normalizeCategory(
@@ -230,7 +231,10 @@ function normalizeStartTime(rawTime: unknown, stopIndex: number): string {
   return defaults[stopIndex] ?? "09:30";
 }
 
-function unwrapCandidatePayload(raw: unknown, destination: string): Record<string, unknown> | null {
+function unwrapCandidatePayload(
+  raw: unknown,
+  destination: string
+): Record<string, unknown> | null {
   const city = resolvePrimaryCity(destination);
 
   if (Array.isArray(raw)) {
@@ -300,7 +304,7 @@ function normalizeDraft(
         : dIdx + 1;
     const neighborhoodFocus =
       typeof day.neighborhoodFocus === "string" && day.neighborhoodFocus.trim()
-        ? day.neighborhoodFocus.trim()
+        ? normalizeWhitespace(day.neighborhoodFocus)
         : city;
 
     const rawStops = Array.isArray(day.stops) ? day.stops : [];
@@ -311,42 +315,43 @@ function normalizeDraft(
           : {};
       const venueName =
         typeof stop.venueName === "string" && stop.venueName.trim()
-          ? stop.venueName.trim()
+          ? normalizeWhitespace(stop.venueName)
           : typeof stop.title === "string" && stop.title.trim()
-            ? stop.title.trim()
+            ? normalizeWhitespace(stop.title)
             : "";
       const streetOrArea =
         typeof stop.streetOrArea === "string" && stop.streetOrArea.trim()
-          ? stop.streetOrArea.trim()
+          ? normalizeWhitespace(stop.streetOrArea)
           : typeof stop.neighborhood === "string" && stop.neighborhood.trim()
-            ? stop.neighborhood.trim()
+            ? normalizeWhitespace(stop.neighborhood)
             : neighborhoodFocus;
       const category = normalizeCategory(stop.category);
       const timeSlot = normalizeTimeSlot(stop.timeSlot);
       const neighborhood =
         typeof stop.neighborhood === "string" && stop.neighborhood.trim()
-          ? stop.neighborhood.trim()
+          ? normalizeWhitespace(stop.neighborhood)
           : streetOrArea;
 
       const searchQuery =
         typeof stop.searchQuery === "string" && stop.searchQuery.trim().length >= 3
-          ? stop.searchQuery.trim()
+          ? normalizeWhitespace(stop.searchQuery)
           : `${venueName}, ${streetOrArea}, ${city}`;
       const fallbackSearchQuery =
         typeof stop.fallbackSearchQuery === "string" &&
         stop.fallbackSearchQuery.trim() &&
         !isGenericVenueName(stop.fallbackSearchQuery)
-          ? stop.fallbackSearchQuery.trim()
+          ? normalizeWhitespace(stop.fallbackSearchQuery)
           : `${category} in ${city}`;
 
       const durationMinutes =
-        typeof stop.durationMinutes === "number" && Number.isFinite(stop.durationMinutes)
+        typeof stop.durationMinutes === "number" &&
+        Number.isFinite(stop.durationMinutes)
           ? Math.max(20, Math.min(360, Math.round(stop.durationMinutes)))
           : 90;
 
       const rawRationale =
         typeof stop.rationale === "string" && stop.rationale.trim()
-          ? stop.rationale.trim()
+          ? normalizeWhitespace(stop.rationale)
           : `Specific ${category} stop in ${streetOrArea}, ${city}.`;
       const rationale =
         rawRationale.length >= 10
@@ -370,7 +375,7 @@ function normalizeDraft(
 
     const themeRaw =
       typeof day.theme === "string" && day.theme.trim()
-        ? day.theme.trim()
+        ? normalizeWhitespace(day.theme)
         : `Exploring ${neighborhoodFocus}`;
     const theme =
       themeRaw.length >= 3 ? themeRaw.slice(0, 80) : `Day ${dayNumber} in ${city}`;
@@ -385,9 +390,9 @@ function normalizeDraft(
 
   const tripTitleRaw =
     typeof unwrapped.tripTitle === "string" && unwrapped.tripTitle.trim()
-      ? unwrapped.tripTitle.trim()
+      ? normalizeWhitespace(unwrapped.tripTitle)
       : typeof unwrapped.title === "string" && unwrapped.title.trim()
-        ? unwrapped.title.trim()
+        ? normalizeWhitespace(unwrapped.title)
         : `${city} Itinerary`;
   const tripTitle =
     tripTitleRaw.length >= 3
@@ -396,7 +401,7 @@ function normalizeDraft(
 
   const summaryRaw =
     typeof unwrapped.summary === "string" && unwrapped.summary.trim()
-      ? unwrapped.summary.trim()
+      ? normalizeWhitespace(unwrapped.summary)
       : `Planned ${enrichedDays.length}-day itinerary around ${city}.`;
   const summary =
     summaryRaw.length >= 15
@@ -451,14 +456,15 @@ function normalizeDraft(
 function buildSystemPrompt(notes?: string): string {
   const notesRules = notes?.trim()
     ? [
-        `HARD USER CONSTRAINTS IN NOTES: "${notes.trim()}".`,
-        "Treat every negative or restrictive rule in the user's notes as an absolute hard constraint that overrides default meal slots, standard timeSlot templates, and famous landmarks.",
-        "If the user says 'no restaurants', 'no food', 'avoid tourist traps', or similar exclusions, NEVER include stops that violate those rules—even during lunch or dinner times.",
+        `SPECIAL OPERATIONAL & PERSONAL CONSTRAINTS: "${notes.trim()}".`,
+        "Treat these notes as strict, non-negotiable rules (such as dietary requirements, accessibility/step-free needs, crowd avoidance, or excluded venue categories).",
+        "Operational constraints override default meal slots, standard pacing templates, and famous landmarks—never include venues that violate them.",
       ].join(" ")
-    : "No special negative constraints in notes.";
+    : "No special operational constraints provided.";
 
   return [
     "You are a precise travel planner. Always return a single top-level JSON object matching the required schema (never a top-level array).",
+    "Use the user's selected interests as the thematic topics to curate venues around, while strictly obeying any operational or personal constraints in their notes.",
     "Never output generic category names or placeholders like 'Jazz & Blues Club', 'Local Restaurant', or 'Historic Old Town'; always output real, named establishments and landmarks with exact street/area details.",
     notesRules,
   ].join(" ");
@@ -475,8 +481,8 @@ function buildPrompt(request: TripRequest, retryReminder?: string): string {
   const lines = [
     `Create a ${request.days}-day travel itinerary for ${request.destination} (primary city center: ${resolvedCity}).`,
     `Travel mode: ${request.travelMode}. Budget: ${request.budget}. Pace: ${request.pace}.`,
-    `Interests: ${interestsText}.`,
-    `Additional notes (HARD CONSTRAINTS): ${notesText}.`,
+    `Thematic Interests (topics to explore): ${interestsText}.`,
+    `Special Notes & Constraints (HARD OPERATIONAL RULES): ${notesText}.`,
     "STRICT RULE: You are FORBIDDEN from outputting generic category names or placeholders such as 'Jazz & Blues Club', 'Local Restaurant', 'Historic Old Town', 'Artisan Cafe', or 'City Park'.",
     `Every stop MUST be a named, real-world venue, restaurant, bar, landmark, museum, or park in ${resolvedCity} (or within the requested destination).`,
     "Provide:",
@@ -556,7 +562,9 @@ export async function generateDraftItinerary(
   const env = getEnv();
   const apiKey = env.OPENAI_API_KEY ?? env.GEMINI_API_KEY;
   if (!apiKey) {
-    throw new Error("Missing OPENAI_API_KEY or GEMINI_API_KEY in environment configuration");
+    throw new Error(
+      "Missing OPENAI_API_KEY or GEMINI_API_KEY in environment configuration"
+    );
   }
 
   const useOpenAiEndpoint = Boolean(env.OPENAI_API_KEY);
@@ -585,7 +593,7 @@ export async function generateDraftItinerary(
     apiKey,
     model,
     request,
-    "Your previous output failed validation. Return a single JSON object with { tripTitle, summary, days }, never a top-level array, and honor all negative/restrictive rules in notes."
+    "Your previous output failed validation. Return a single JSON object with { tripTitle, summary, days }, never a top-level array, and honor all operational rules in notes."
   );
   const retryNormalized = normalizeDraft(retryRaw, request.destination);
   const retryValidated = AIDraftItinerarySchema.safeParse(

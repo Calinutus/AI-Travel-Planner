@@ -32,6 +32,7 @@ interface ItineraryViewProps {
   itinerary: HydratedItinerary;
   days: HydratedDay[];
   loadingLegKey: string | null;
+  loadingDayNumber?: number | null;
   onReorderStop: (
     dayNumber: number,
     sourceIndex: number,
@@ -43,6 +44,7 @@ interface ItineraryViewProps {
     stopIndex: number,
     mode: TravelMode
   ) => void;
+  onChangeDayMode: (dayNumber: number, mode: TravelMode) => void;
   onResetEdits: () => void;
   hasEdits: boolean;
 }
@@ -52,6 +54,19 @@ const LEG_MODES: Array<{ mode: TravelMode; icon: string; label: string }> = [
   { mode: "TRANSIT", icon: "🚌", label: "Transit" },
   { mode: "DRIVING", icon: "🚗", label: "Drive" },
 ];
+
+function getUniformDayMode(
+  day: HydratedDay,
+  defaultMode: TravelMode
+): TravelMode | null {
+  if (day.stops.length < 2) return null;
+  const modes = day.stops
+    .slice(1)
+    .map((stop) => stop.legFromPreviousStop?.travelMode ?? defaultMode);
+  const first = modes[0];
+  if (!first) return null;
+  return modes.every((m) => m === first) ? first : null;
+}
 
 function buildExactMapsUrl(stop: HydratedStop, destination: string): string {
   if (stop.place?.googleMapsUri) {
@@ -73,7 +88,7 @@ interface SortableStopRowProps {
   defaultMode: TravelMode;
   destination: string;
   copiedId: string | null;
-  loadingLegKey: string | null;
+  isLegLoading: boolean;
   onCopy: (id: string, text: string) => void;
   onRemoveStop: (dayNumber: number, stopId: string) => void;
   onChangeLegMode: (
@@ -90,7 +105,7 @@ function SortableStopRow({
   defaultMode,
   destination,
   copiedId,
-  loadingLegKey,
+  isLegLoading,
   onCopy,
   onRemoveStop,
   onChangeLegMode,
@@ -112,8 +127,6 @@ function SortableStopRow({
   const mapsUrl = buildExactMapsUrl(stop, destination);
   const leg = stop.legFromPreviousStop;
   const activeLegMode: TravelMode = leg?.travelMode ?? defaultMode;
-  const legKey = `${dayNumber}-${index}`;
-  const isLegLoading = loadingLegKey === legKey;
 
   return (
     <div ref={setNodeRef} style={style} className="space-y-2.5">
@@ -262,9 +275,11 @@ export function ItineraryView({
   itinerary,
   days,
   loadingLegKey,
+  loadingDayNumber = null,
   onReorderStop,
   onRemoveStop,
   onChangeLegMode,
+  onChangeDayMode,
   onResetEdits,
   hasEdits,
 }: ItineraryViewProps) {
@@ -396,6 +411,9 @@ export function ItineraryView({
         const distanceLabel =
           totalMeters > 0 ? `${(totalMeters / 1000).toFixed(1)} km` : "0.0 km";
 
+        const uniformDayMode = getUniformDayMode(day, itinerary.travelMode);
+        const isDayBusy = loadingDayNumber === day.dayNumber;
+
         function handleDragEnd(event: DragEndEvent) {
           const { active, over } = event;
           if (!over || active.id === over.id) return;
@@ -426,7 +444,42 @@ export function ItineraryView({
                 </h3>
               </div>
 
-              <div className="flex items-center gap-3 text-xs text-[#94A3B8]">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-[#94A3B8]">
+                {day.stops.length >= 2 && (
+                  <div
+                    role="group"
+                    aria-label={`Set transport mode for all legs in Day ${day.dayNumber}`}
+                    className="inline-flex items-center rounded-full border border-white/10 bg-[#0B0D10] p-0.5 text-xs"
+                  >
+                    {LEG_MODES.map((m) => {
+                      const active = uniformDayMode === m.mode;
+                      return (
+                        <button
+                          key={m.mode}
+                          type="button"
+                          disabled={isDayBusy}
+                          onClick={() => onChangeDayMode(day.dayNumber, m.mode)}
+                          title={`Set all Day ${day.dayNumber} legs to ${m.label}`}
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition disabled:opacity-50 ${
+                            active
+                              ? "bg-sky-500 text-slate-950"
+                              : "text-[#94A3B8] hover:text-[#F8FAFC]"
+                          }`}
+                        >
+                          <span aria-hidden="true">{m.icon}</span>
+                          <span>{m.label}</span>
+                        </button>
+                      );
+                    })}
+                    {isDayBusy && (
+                      <span
+                        aria-hidden="true"
+                        className="mx-1.5 inline-block h-3 w-3 animate-spin rounded-full border-2 border-sky-300 border-t-transparent"
+                      />
+                    )}
+                  </div>
+                )}
+
                 <span>
                   Stops:{" "}
                   <strong className="text-[#F8FAFC]">{day.stops.length}</strong>
@@ -467,21 +520,27 @@ export function ItineraryView({
                   strategy={verticalListSortingStrategy}
                 >
                   <div className="mt-4 space-y-2.5">
-                    {day.stops.map((stop, index) => (
-                      <SortableStopRow
-                        key={stop.id}
-                        dayNumber={day.dayNumber}
-                        stop={stop}
-                        index={index}
-                        defaultMode={itinerary.travelMode}
-                        destination={itinerary.destination}
-                        copiedId={copiedId}
-                        loadingLegKey={loadingLegKey}
-                        onCopy={copyText}
-                        onRemoveStop={onRemoveStop}
-                        onChangeLegMode={onChangeLegMode}
-                      />
-                    ))}
+                    {day.stops.map((stop, index) => {
+                      const legKey = `${day.dayNumber}-${index}`;
+                      const isLegLoading =
+                        isDayBusy || loadingLegKey === legKey;
+
+                      return (
+                        <SortableStopRow
+                          key={stop.id}
+                          dayNumber={day.dayNumber}
+                          stop={stop}
+                          index={index}
+                          defaultMode={itinerary.travelMode}
+                          destination={itinerary.destination}
+                          copiedId={copiedId}
+                          isLegLoading={isLegLoading}
+                          onCopy={copyText}
+                          onRemoveStop={onRemoveStop}
+                          onChangeLegMode={onChangeLegMode}
+                        />
+                      );
+                    })}
                   </div>
                 </SortableContext>
               </DndContext>

@@ -23,13 +23,19 @@ const INITIAL_VALUES: TripFormValues = {
   notes: "",
 };
 
-
 function parseTimeToMinutes(hhmm: string): number | null {
   const match = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
   if (!match?.[1] || !match?.[2]) return null;
   const h = Number(match[1]);
   const m = Number(match[2]);
-  if (Number.isNaN(h) || Number.isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+  if (
+    Number.isNaN(h) ||
+    Number.isNaN(m) ||
+    h < 0 ||
+    h > 23 ||
+    m < 0 ||
+    m > 59
+  ) {
     return null;
   }
   return h * 60 + m;
@@ -106,7 +112,9 @@ function ensureLegsAndSequentialTimes(
       stop.legFromPreviousStop ??
       (prev ? estimateLocalLeg(prev, stop, mode) : null);
 
-    const travelMins = leg ? Math.max(1, Math.round(leg.durationSeconds / 60)) : 8;
+    const travelMins = leg
+      ? Math.max(1, Math.round(leg.durationSeconds / 60))
+      : 8;
     cursor += travelMins;
     const startStr = formatMinutesToTime(cursor);
     cursor += stop.durationMinutes;
@@ -149,19 +157,93 @@ function summarizeDay(
   };
 }
 
+async function computeSingleLeg(
+  prevStop: HydratedStop,
+  currStop: HydratedStop,
+  mode: TravelMode
+): Promise<NonNullable<HydratedStop["legFromPreviousStop"]>> {
+  const fallback = estimateLocalLeg(prevStop, currStop, mode);
+  if (!prevStop.place?.location || !currStop.place?.location) {
+    return fallback;
+  }
+
+  try {
+    const res = await fetch("/api/routes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        origin: {
+          placeId: prevStop.place.placeId,
+          displayName: prevStop.title,
+          formattedAddress: prevStop.place.formattedAddress,
+          lat: prevStop.place.location.lat,
+          lng: prevStop.place.location.lng,
+        },
+        destination: {
+          placeId: currStop.place.placeId,
+          displayName: currStop.title,
+          formattedAddress: currStop.place.formattedAddress,
+          lat: currStop.place.location.lat,
+          lng: currStop.place.location.lng,
+        },
+        travelMode: mode,
+      }),
+    });
+
+    if (!res.ok) return fallback;
+
+    const data = (await res.json()) as {
+      distanceMeters?: number;
+      distanceText?: string;
+      durationSeconds?: number;
+      durationText?: string;
+      leg?: {
+        distanceMeters?: number;
+        distanceText?: string;
+        durationSeconds?: number;
+        durationText?: string;
+      };
+    };
+
+    const metric = data.leg ?? data;
+    if (
+      typeof metric.distanceMeters !== "number" ||
+      typeof metric.durationSeconds !== "number"
+    ) {
+      return fallback;
+    }
+
+    const mins = Math.max(1, Math.round(metric.durationSeconds / 60));
+
+    return {
+      travelMode: mode,
+      distanceMeters: metric.distanceMeters,
+      distanceText:
+        metric.distanceText?.trim() ||
+        (metric.distanceMeters < 1000
+          ? `${metric.distanceMeters} m`
+          : `${(metric.distanceMeters / 1000).toFixed(1)} km`),
+      durationSeconds: metric.durationSeconds,
+      durationText: metric.durationText?.trim() || `${mins} min`,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 export default function HomePage() {
   const [formValues, setFormValues] = useState<TripFormValues>(INITIAL_VALUES);
-  const [lastSubmitted, setLastSubmitted] =
-    useState<TripFormValues>(INITIAL_VALUES);
+  const [, setLastSubmitted] = useState<TripFormValues>(INITIAL_VALUES);
 
   const [itinerary, setItinerary] = useState<HydratedItinerary | null>(null);
   const [mapsWarning, setMapsWarning] = useState<string | null>(null);
   const [editedDays, setEditedDays] = useState<HydratedDay[] | null>(null);
   const [hasEdits, setHasEdits] = useState(false);
   const [loadingLegKey, setLoadingLegKey] = useState<string | null>(null);
+  const [loadingDayNumber, setLoadingDayNumber] = useState<number | null>(null);
 
   const [loading, setLoading] = useState(false);
-  const [loadingStep, setLoadingStep] = useState<0 | 1>(0);
+  const [, setLoadingStep] = useState<0 | 1>(0);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -186,7 +268,7 @@ export default function HomePage() {
         body: JSON.stringify({
           destination: values.destination.trim(),
           days: values.days,
-          travelMode: values.travelMode,
+          travelMode: values.travelMode ?? "TRANSIT",
           budget: values.budget,
           pace: values.pace,
           interests: values.interests,
@@ -272,7 +354,8 @@ export default function HomePage() {
             if (idx === 0) return { ...stop, legFromPreviousStop: null };
             const apiLeg = metrics.legsBeforeStop[idx];
             const prevStop = nextStops[idx - 1];
-            const mode = stop.legFromPreviousStop?.travelMode ?? itinerary.travelMode;
+            const mode =
+              stop.legFromPreviousStop?.travelMode ?? itinerary.travelMode;
             return {
               ...stop,
               legFromPreviousStop: apiLeg
@@ -283,8 +366,8 @@ export default function HomePage() {
                     durationSeconds: apiLeg.durationSeconds,
                     durationText: apiLeg.durationText,
                   }
-                : stop.legFromPreviousStop ??
-                  (prevStop ? estimateLocalLeg(prevStop, stop, mode) : null),
+                : (stop.legFromPreviousStop ??
+                  (prevStop ? estimateLocalLeg(prevStop, stop, mode) : null)),
             };
           });
           const timed = ensureLegsAndSequentialTimes(
@@ -330,12 +413,13 @@ export default function HomePage() {
       const recomputedLegs = reordered.map((stop, idx) => {
         if (idx === 0) return { ...stop, legFromPreviousStop: null };
         const prev = reordered[idx - 1];
-        const mode = stop.legFromPreviousStop?.travelMode ?? itinerary.travelMode;
+        const mode =
+          stop.legFromPreviousStop?.travelMode ?? itinerary.travelMode;
         return {
           ...stop,
           legFromPreviousStop: prev
             ? estimateLocalLeg(prev, stop, mode)
-            : stop.legFromPreviousStop ?? null,
+            : (stop.legFromPreviousStop ?? null),
         };
       });
 
@@ -369,12 +453,13 @@ export default function HomePage() {
       const recomputedLegs = filtered.map((stop, idx) => {
         if (idx === 0) return { ...stop, legFromPreviousStop: null };
         const prev = filtered[idx - 1];
-        const mode = stop.legFromPreviousStop?.travelMode ?? itinerary.travelMode;
+        const mode =
+          stop.legFromPreviousStop?.travelMode ?? itinerary.travelMode;
         return {
           ...stop,
           legFromPreviousStop: prev
             ? estimateLocalLeg(prev, stop, mode)
-            : stop.legFromPreviousStop ?? null,
+            : (stop.legFromPreviousStop ?? null),
         };
       });
 
@@ -405,86 +490,21 @@ export default function HomePage() {
 
     const prevStop = targetDay.stops[stopIndex - 1];
     const currStop = targetDay.stops[stopIndex];
-    if (!prevStop?.place?.location || !currStop?.place?.location) {
-      return;
-    }
+    if (!prevStop || !currStop) return;
 
     const legKey = `${dayNumber}-${stopIndex}`;
     setLoadingLegKey(legKey);
 
     try {
-      const res = await fetch("/api/routes/leg", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          origin: {
-            placeId: prevStop.place.placeId,
-            displayName: prevStop.title,
-            formattedAddress: prevStop.place.formattedAddress,
-            lat: prevStop.place.location.lat,
-            lng: prevStop.place.location.lng,
-          },
-          destination: {
-            placeId: currStop.place.placeId,
-            displayName: currStop.title,
-            formattedAddress: currStop.place.formattedAddress,
-            lat: currStop.place.location.lat,
-            lng: currStop.place.location.lng,
-          },
-          travelMode: mode,
-        }),
-      });
-
-      let nextLeg: NonNullable<HydratedStop["legFromPreviousStop"]> =
-        estimateLocalLeg(prevStop, currStop, mode);
-
-      if (res.ok) {
-        const data = (await res.json()) as {
-          leg?: {
-            travelMode?: TravelMode;
-            distanceMeters: number;
-            distanceText: string;
-            durationSeconds: number;
-            durationText: string;
-          };
-        };
-        if (data.leg) {
-          nextLeg = {
-            travelMode: mode,
-            distanceMeters: data.leg.distanceMeters,
-            distanceText: data.leg.distanceText,
-            durationSeconds: data.leg.durationSeconds,
-            durationText: data.leg.durationText,
-          };
-        }
-      }
+      const nextLeg = await computeSingleLeg(prevStop, currStop, mode);
+      const anchorStart = targetDay.stops[0]?.suggestedStartTime ?? "09:30";
 
       setEditedDays((prev) => {
         if (!prev) return prev;
         return prev.map((d) => {
           if (d.dayNumber !== dayNumber) return d;
-          const anchorStart = d.stops[0]?.suggestedStartTime ?? "09:30";
-          const updatedStops = d.stops.map((st, idx) =>
-            idx === stopIndex ? { ...st, legFromPreviousStop: nextLeg } : st
-          );
-          const timed = ensureLegsAndSequentialTimes(
-            updatedStops,
-            itinerary.travelMode,
-            anchorStart
-          );
-          return summarizeDay(d, timed);
-        });
-      });
-      setHasEdits(true);
-    } catch {
-      const fallbackLeg = estimateLocalLeg(prevStop, currStop, mode);
-      setEditedDays((prev) => {
-        if (!prev) return prev;
-        return prev.map((d) => {
-          if (d.dayNumber !== dayNumber) return d;
-          const anchorStart = d.stops[0]?.suggestedStartTime ?? "09:30";
-          const updatedStops = d.stops.map((st, idx) =>
-            idx === stopIndex ? { ...st, legFromPreviousStop: fallbackLeg } : st
+          const updatedStops = d.stops.map((stop, idx) =>
+            idx === stopIndex ? { ...stop, legFromPreviousStop: nextLeg } : stop
           );
           const timed = ensureLegsAndSequentialTimes(
             updatedStops,
@@ -496,7 +516,52 @@ export default function HomePage() {
       });
       setHasEdits(true);
     } finally {
-      setLoadingLegKey(null);
+      setLoadingLegKey((prev) => (prev === legKey ? null : prev));
+    }
+  }
+
+  async function handleChangeDayMode(dayNumber: number, mode: TravelMode) {
+    if (!editedDays || !itinerary) return;
+    const targetDay = editedDays.find((d) => d.dayNumber === dayNumber);
+    if (!targetDay || targetDay.stops.length < 2) return;
+
+    setLoadingDayNumber(dayNumber);
+    try {
+      const legUpdates = await Promise.all(
+        targetDay.stops.slice(1).map(async (currStop, i) => {
+          const prevStop = targetDay.stops[i]!;
+          const nextLeg = await computeSingleLeg(prevStop, currStop, mode);
+          return { stopId: currStop.id, leg: nextLeg };
+        })
+      );
+
+      const legByStopId = new Map(
+        legUpdates.map((item) => [item.stopId, item.leg])
+      );
+      const anchorStart = targetDay.stops[0]?.suggestedStartTime ?? "09:30";
+
+      setEditedDays((prev) => {
+        if (!prev) return prev;
+        return prev.map((d) => {
+          if (d.dayNumber !== dayNumber) return d;
+          const updatedStops = d.stops.map((stop, idx) => {
+            if (idx === 0) return { ...stop, legFromPreviousStop: null };
+            const updatedLeg = legByStopId.get(stop.id);
+            return updatedLeg
+              ? { ...stop, legFromPreviousStop: updatedLeg }
+              : stop;
+          });
+          const timed = ensureLegsAndSequentialTimes(
+            updatedStops,
+            itinerary.travelMode,
+            anchorStart
+          );
+          return summarizeDay(d, timed);
+        });
+      });
+      setHasEdits(true);
+    } finally {
+      setLoadingDayNumber((prev) => (prev === dayNumber ? null : prev));
     }
   }
 
@@ -506,147 +571,62 @@ export default function HomePage() {
     setHasEdits(false);
   }
 
-  return (
-    <div className="min-h-screen bg-[#0B0D10] text-[#F8FAFC]">
-      <header className="border-b border-white/10 bg-[#0B0D10]/90 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-4 sm:px-6">
-          <div>
-            <h1 className="text-xl font-bold tracking-tight text-[#F8FAFC] sm:text-2xl">
-              AI Travel Planner
-            </h1>
-            <p className="text-xs text-[#94A3B8] sm:text-sm">
-              Structured day-by-day itineraries enriched with Google Places & Routes
-            </p>
-          </div>
-        </div>
-      </header>
+  const activeDays = editedDays ?? itinerary?.days ?? [];
 
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:py-8">
-        <div className="grid items-start gap-6 lg:grid-cols-[340px_minmax(0,1fr)]">
-          <div className="lg:sticky lg:top-6">
+  return (
+    <main className="min-h-screen bg-[#0B0D10] text-[#F8FAFC]">
+      <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[360px_minmax(0,1fr)]">
+          <aside className="lg:sticky lg:top-6 lg:self-start">
             <TripConfigurator
               values={formValues}
               loading={loading}
-              hasItinerary={Boolean(itinerary)}
+              hasItinerary={itinerary !== null}
               onChange={setFormValues}
               onSubmit={generatePlan}
             />
-          </div>
+          </aside>
 
-          <div className="min-w-0 space-y-5">
+          <div className="min-w-0 space-y-4">
             {mapsWarning && (
-              <div
-                role="status"
-                className="rounded-2xl border border-amber-400/30 bg-amber-950/35 px-4 py-3 text-xs text-amber-200"
-              >
-                <strong className="font-semibold text-amber-100">
-                  Maps Notice:
-                </strong>{" "}
+              <div className="rounded-2xl border border-amber-400/30 bg-amber-500/10 p-4 text-xs text-amber-200">
                 {mapsWarning}
               </div>
             )}
 
             {error && (
-              <div
-                role="alert"
-                className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-red-400/30 bg-red-950/40 p-4 text-sm text-red-200"
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="font-semibold text-red-100">
-                    Unable to generate itinerary
-                  </p>
-                  <p className="mt-1 break-words text-xs text-red-200/90">
-                    {error}
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => generatePlan(lastSubmitted)}
-                    className="rounded-xl bg-red-500/25 px-3 py-1.5 text-xs font-semibold text-red-100 transition hover:bg-red-500/35 disabled:opacity-50"
-                  >
-                    Retry
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setError(null)}
-                    aria-label="Dismiss error"
-                    className="rounded-xl px-2 py-1.5 text-xs text-red-200/80 hover:bg-white/10 hover:text-white"
-                  >
-                    Dismiss
-                  </button>
-                </div>
+              <div className="rounded-2xl border border-red-400/30 bg-red-500/10 p-4 text-sm text-red-200">
+                {error}
               </div>
             )}
 
-            {loading ? (
-              <div className="space-y-4 rounded-2xl border border-white/10 bg-[#13171E] p-6">
-                <div className="flex flex-wrap items-center gap-3 text-xs font-semibold">
-                  <span
-                    className={`inline-flex items-center gap-2 rounded-full px-3 py-1 ${
-                      loadingStep === 0
-                        ? "bg-sky-500/20 text-sky-300 ring-1 ring-sky-400/40"
-                        : "bg-emerald-500/15 text-emerald-300"
-                    }`}
-                  >
-                    {loadingStep === 0 ? "1. Drafting itinerary..." : "✓ Draft ready"}
-                  </span>
-                  <span className="text-[#64748B]">→</span>
-                  <span
-                    className={`inline-flex items-center gap-2 rounded-full px-3 py-1 ${
-                      loadingStep === 1
-                        ? "bg-sky-500/20 text-sky-300 ring-1 ring-sky-400/40"
-                        : "bg-white/5 text-[#94A3B8]"
-                    }`}
-                  >
-                    2. Verifying places & routes...
-                  </span>
-                </div>
-
-                <div className="space-y-3 pt-2 animate-pulse">
-                  <div className="h-6 w-2/3 rounded-lg bg-white/10" />
-                  <div className="h-4 w-full rounded-lg bg-white/5" />
-                  <div className="mt-4 space-y-3">
-                    {[1, 2, 3].map((item) => (
-                      <div
-                        key={item}
-                        className="rounded-xl border border-white/10 bg-[#1A202B] p-4 space-y-2.5"
-                      >
-                        <div className="h-4 w-1/3 rounded bg-white/10" />
-                        <div className="h-3 w-5/6 rounded bg-white/5" />
-                        <div className="h-3 w-1/2 rounded bg-white/5" />
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            ) : itinerary && editedDays ? (
+            {itinerary ? (
               <ItineraryView
                 itinerary={itinerary}
-                days={editedDays}
+                days={activeDays}
                 loadingLegKey={loadingLegKey}
-                hasEdits={hasEdits}
+                loadingDayNumber={loadingDayNumber}
                 onReorderStop={handleReorderStop}
                 onRemoveStop={handleRemoveStop}
                 onChangeLegMode={handleChangeLegMode}
+                onChangeDayMode={handleChangeDayMode}
                 onResetEdits={handleResetEdits}
+                hasEdits={hasEdits}
               />
             ) : (
-              <div className="rounded-2xl border border-dashed border-white/15 bg-[#13171E]/60 p-10 text-center">
-                <h2 className="text-lg font-semibold text-[#F8FAFC]">
-                  Ready to plan your next trip
-                </h2>
-                <p className="mx-auto mt-1.5 max-w-md text-sm text-[#94A3B8]">
-                  Choose a quick preset on the left or customize your destination,
-                  travel mode, and interests to build a verified day-by-day plan.
+              <div className="flex min-h-[420px] flex-col items-center justify-center rounded-2xl border border-dashed border-white/10 bg-[#13171E]/60 p-8 text-center">
+                <h1 className="text-xl font-semibold text-[#F8FAFC]">
+                  Plan your next trip
+                </h1>
+                <p className="mt-2 max-w-md text-sm text-[#94A3B8]">
+                  Choose a destination, pace, and interests on the left to
+                  generate a verified, route-aware itinerary.
                 </p>
               </div>
             )}
           </div>
         </div>
-      </main>
-    </div>
+      </div>
+    </main>
   );
 }

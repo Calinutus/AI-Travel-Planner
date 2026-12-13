@@ -85,6 +85,7 @@ interface SortableStopRowProps {
   dayNumber: number;
   stop: HydratedStop;
   index: number;
+  isLast: boolean;
   defaultMode: TravelMode;
   destination: string;
   copiedId: string | null;
@@ -102,6 +103,7 @@ function SortableStopRow({
   dayNumber,
   stop,
   index,
+  isLast,
   defaultMode,
   destination,
   copiedId,
@@ -129,9 +131,14 @@ function SortableStopRow({
   const activeLegMode: TravelMode = leg?.travelMode ?? defaultMode;
 
   return (
-    <div ref={setNodeRef} style={style} className="space-y-2.5">
+    <div ref={setNodeRef} style={style} className="relative">
       {index > 0 && (
-        <div className="flex flex-wrap items-center justify-center gap-1.5 py-0.5">
+        <div className="relative flex flex-wrap items-center gap-2 py-2 pl-8">
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 left-[23px] border-l border-dashed border-sky-500/20"
+          />
+
           <div className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/25 bg-sky-500/10 px-3 py-1 text-xs font-medium text-sky-200">
             {isLegLoading ? (
               <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-sky-300 border-t-transparent" />
@@ -147,7 +154,7 @@ function SortableStopRow({
           <div
             role="group"
             aria-label={`Transport mode for leg ${index} to ${index + 1}`}
-            className="inline-flex items-center rounded-full border border-white/10 bg-[#0B0D10] p-0.5 text-xs"
+            className="inline-flex items-center rounded-full border border-white/[0.08] bg-[#070B10] p-0.5 text-xs"
           >
             {LEG_MODES.map((m) => {
               const selected = activeLegMode === m.mode;
@@ -158,9 +165,9 @@ function SortableStopRow({
                   disabled={isLegLoading}
                   onClick={() => onChangeLegMode(dayNumber, index, m.mode)}
                   title={`${m.label} mode`}
-                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition disabled:opacity-50 ${
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-50 ${
                     selected
-                      ? "bg-sky-500 text-slate-950"
+                      ? "bg-sky-500 font-semibold text-slate-950"
                       : "text-[#94A3B8] hover:text-[#F8FAFC]"
                   }`}
                 >
@@ -174,30 +181,43 @@ function SortableStopRow({
       )}
 
       <div
-        className={`rounded-xl border p-4 transition ${
+        className={`relative rounded-xl border p-4 transition-colors ${
           isDragging
-            ? "z-20 border-sky-400 bg-[#1F2736] shadow-lg shadow-black/40 ring-2 ring-sky-400/50"
-            : "border-white/10 bg-[#1A202B] hover:border-white/20"
+            ? "z-20 border-sky-400 bg-[#192230] shadow-lg shadow-black/50 ring-2 ring-sky-400/40"
+            : "border-white/[0.08] bg-[#131A24] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)] hover:border-sky-400/30"
         }`}
       >
+        {index > 0 && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 left-[23px] h-4 border-l border-dashed border-sky-500/20"
+          />
+        )}
+        {!isLast && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-10 bottom-0 left-[23px] border-l border-dashed border-sky-500/20"
+          />
+        )}
+
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2.5">
+            <span className="relative z-10 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-sky-500 text-xs font-bold text-slate-950 ring-4 ring-[#131A24]">
+              {index + 1}
+            </span>
+
             <button
               type="button"
               {...attributes}
               {...listeners}
               title="Drag to reorder stop"
               aria-label={`Drag to reorder ${stop.title}`}
-              className="cursor-grab touch-none select-none rounded px-1 py-0.5 text-sm text-[#94A3B8] hover:bg-white/5 hover:text-[#F8FAFC] active:cursor-grabbing"
+              className="cursor-grab touch-none select-none rounded px-1 py-0.5 text-sm text-[#94A3B8] transition-colors hover:bg-white/[0.06] hover:text-[#F8FAFC] active:cursor-grabbing"
             >
               ⋮⋮
             </button>
 
-            <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-sky-500 text-xs font-bold text-slate-950">
-              {index + 1}
-            </span>
-
-            <span className="rounded-lg bg-[#0B0D10] px-2.5 py-1 font-mono text-xs font-semibold text-sky-300">
+            <span className="rounded-lg border border-white/[0.06] bg-[#070B10] px-2.5 py-1 font-mono text-xs font-semibold text-sky-300">
               {stop.suggestedStartTime}
             </span>
 
@@ -220,14 +240,16 @@ function SortableStopRow({
           )}
         </div>
 
-        <p className="mt-2 text-sm leading-relaxed text-[#CBD5E1]">
+        <p className="mt-2 pl-8 text-sm leading-relaxed text-[#CBD5E1]">
           {stop.rationale}
         </p>
 
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2.5 text-xs">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] pt-2.5 pl-8 text-xs">
           <div className="min-w-0 flex-1 text-[#94A3B8]">
             {stop.place?.formattedAddress ? (
-              <span className="block truncate">{stop.place.formattedAddress}</span>
+              <span className="block truncate">
+                {stop.place.formattedAddress}
+              </span>
             ) : (
               <span className="capitalize">
                 {stop.category} · {stop.timeSlot}
@@ -240,7 +262,7 @@ function SortableStopRow({
               <button
                 type="button"
                 onClick={() => onCopy(stop.id, stop.place!.formattedAddress)}
-                className="rounded-lg border border-white/10 bg-[#0B0D10] px-2.5 py-1 font-medium text-[#CBD5E1] transition hover:border-white/25 hover:text-[#F8FAFC]"
+                className="rounded-lg border border-white/[0.08] bg-[#070B10] px-2.5 py-1 font-medium text-[#CBD5E1] transition-colors hover:border-white/25 hover:text-[#F8FAFC]"
               >
                 {copiedId === stop.id ? "Copied" : "Copy Address"}
               </button>
@@ -250,7 +272,7 @@ function SortableStopRow({
               href={mapsUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="rounded-lg border border-white/10 bg-[#0B0D10] px-2.5 py-1 font-medium text-sky-300 transition hover:border-sky-400/40 hover:bg-sky-500/10"
+              className="rounded-lg border border-white/[0.08] bg-[#070B10] px-2.5 py-1 font-medium text-sky-300 transition-colors hover:border-sky-400/40 hover:bg-sky-500/10"
             >
               Open in Maps ↗
             </a>
@@ -260,7 +282,7 @@ function SortableStopRow({
               onClick={() => onRemoveStop(dayNumber, stop.id)}
               aria-label={`Remove ${stop.title}`}
               title="Remove stop"
-              className="rounded-lg border border-white/10 bg-[#0B0D10] px-2.5 py-1 font-medium text-[#94A3B8] transition hover:border-red-400/40 hover:bg-red-500/15 hover:text-red-300"
+              className="rounded-lg border border-white/[0.08] bg-[#070B10] px-2.5 py-1 font-medium text-[#94A3B8] transition-colors hover:border-red-400/40 hover:bg-red-500/15 hover:text-red-300"
             >
               Remove
             </button>
@@ -320,7 +342,7 @@ export function ItineraryView({
 
   return (
     <section className="min-w-0 space-y-5">
-      <div className="rounded-2xl border border-white/10 bg-[#13171E] p-6">
+      <div className="rounded-2xl border border-white/[0.08] bg-[#0E131B] p-6 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)]">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="max-w-2xl">
             <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-sky-300">
@@ -346,7 +368,7 @@ export function ItineraryView({
               <button
                 type="button"
                 onClick={onResetEdits}
-                className="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-xs font-medium text-[#CBD5E1] transition hover:bg-white/10 hover:text-[#F8FAFC]"
+                className="rounded-xl border border-white/[0.08] bg-[#131A24] px-3 py-2 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-white/20 hover:text-[#F8FAFC]"
               >
                 Reset Edits
               </button>
@@ -354,7 +376,7 @@ export function ItineraryView({
             <button
               type="button"
               onClick={handleExportMarkdown}
-              className="rounded-xl border border-white/10 bg-white/[0.06] px-3.5 py-2 text-xs font-semibold text-[#F8FAFC] transition hover:border-sky-400/40 hover:bg-sky-500/15 focus:outline-none focus:ring-2 focus:ring-sky-400/50"
+              className="rounded-xl border border-white/[0.08] bg-[#131A24] px-3.5 py-2 text-xs font-semibold text-[#F8FAFC] transition-colors hover:border-sky-400/40 hover:bg-sky-500/15 focus:outline-none focus:ring-2 focus:ring-sky-400/50"
             >
               {copiedId === "export" ? "✓ Copied Itinerary" : "Copy Itinerary"}
             </button>
@@ -364,17 +386,17 @@ export function ItineraryView({
         <div
           role="tablist"
           aria-label="Itinerary days"
-          className="mt-5 flex flex-wrap gap-1.5 border-t border-white/10 pt-4"
+          className="mt-5 flex flex-wrap gap-1.5 border-t border-white/[0.08] pt-4"
         >
           <button
             type="button"
             role="tab"
             aria-selected={activeDayFilter === "all"}
             onClick={() => setSelectedDay("all")}
-            className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold transition focus:outline-none focus:ring-2 focus:ring-sky-400/50 ${
+            className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-sky-400/50 ${
               activeDayFilter === "all"
                 ? "bg-sky-500 text-slate-950"
-                : "bg-[#0B0D10] text-[#94A3B8] hover:text-[#F8FAFC]"
+                : "bg-[#070B10] text-[#94A3B8] hover:text-[#F8FAFC]"
             }`}
           >
             All Days ({days.length})
@@ -389,10 +411,10 @@ export function ItineraryView({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setSelectedDay(day.dayNumber)}
-                className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold transition focus:outline-none focus:ring-2 focus:ring-sky-400/50 ${
+                className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-sky-400/50 ${
                   active
                     ? "bg-sky-500 text-slate-950"
-                    : "bg-[#0B0D10] text-[#94A3B8] hover:text-[#F8FAFC]"
+                    : "bg-[#070B10] text-[#94A3B8] hover:text-[#F8FAFC]"
                 }`}
               >
                 Day {day.dayNumber}
@@ -427,9 +449,9 @@ export function ItineraryView({
         return (
           <article
             key={day.dayNumber}
-            className="rounded-2xl border border-white/10 bg-[#13171E] p-6"
+            className="rounded-2xl border border-white/[0.08] bg-[#0E131B] p-6 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)]"
           >
-            <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-white/10 pb-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-white/[0.08] pb-4">
               <div>
                 <div className="flex items-center gap-2">
                   <span className="rounded-md bg-sky-500/15 px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-sky-300">
@@ -449,7 +471,7 @@ export function ItineraryView({
                   <div
                     role="group"
                     aria-label={`Set transport mode for all legs in Day ${day.dayNumber}`}
-                    className="inline-flex items-center rounded-full border border-white/10 bg-[#0B0D10] p-0.5 text-xs"
+                    className="inline-flex items-center rounded-full border border-white/[0.08] bg-[#070B10] p-0.5 text-xs"
                   >
                     {LEG_MODES.map((m) => {
                       const active = uniformDayMode === m.mode;
@@ -460,9 +482,9 @@ export function ItineraryView({
                           disabled={isDayBusy}
                           onClick={() => onChangeDayMode(day.dayNumber, m.mode)}
                           title={`Set all Day ${day.dayNumber} legs to ${m.label}`}
-                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition disabled:opacity-50 ${
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-50 ${
                             active
-                              ? "bg-sky-500 text-slate-950"
+                              ? "bg-sky-500 font-semibold text-slate-950"
                               : "text-[#94A3B8] hover:text-[#F8FAFC]"
                           }`}
                         >
@@ -498,7 +520,7 @@ export function ItineraryView({
             </div>
 
             {day.stops.length === 0 ? (
-              <p className="mt-4 rounded-xl border border-dashed border-white/10 bg-[#0B0D10] p-4 text-center text-sm text-[#94A3B8]">
+              <p className="mt-4 rounded-xl border border-dashed border-white/[0.08] bg-[#070B10] p-4 text-center text-sm text-[#94A3B8]">
                 All stops removed for Day {day.dayNumber}. Click{" "}
                 <button
                   type="button"
@@ -519,7 +541,7 @@ export function ItineraryView({
                   items={day.stops.map((s) => s.id)}
                   strategy={verticalListSortingStrategy}
                 >
-                  <div className="mt-4 space-y-2.5">
+                  <div className="mt-4">
                     {day.stops.map((stop, index) => {
                       const legKey = `${day.dayNumber}-${index}`;
                       const isLegLoading =
@@ -531,6 +553,7 @@ export function ItineraryView({
                           dayNumber={day.dayNumber}
                           stop={stop}
                           index={index}
+                          isLast={index === day.stops.length - 1}
                           defaultMode={itinerary.travelMode}
                           destination={itinerary.destination}
                           copiedId={copiedId}

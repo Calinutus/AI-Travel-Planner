@@ -36,12 +36,12 @@ src/
     ├── schemas/                  # Zod schemas & hydrated itinerary types
     ├── env.ts                    # Environment variable validation
     └── itinerary-export.ts       # Day distance & Markdown formatting utilities
-
+   ```
 ### Run Locally
 1. Install dependencies:
    ```bash
    npm install
-   ```
+   
 2. Copy `.env.example` to `.env.local` and add your required API keys:
    ```bash
    cp .env.example .env.local

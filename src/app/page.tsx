@@ -231,9 +231,278 @@ async function computeSingleLeg(
   }
 }
 
+function TripBlueprintEmptyState() {
+  return (
+    <div className="animate-panel-enter flex min-h-[540px] flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-[#0E131B]/90 px-6 py-12 text-center shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)]">
+      <div className="mb-6 w-full max-w-md">
+        <svg
+          viewBox="0 0 420 132"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          aria-hidden="true"
+          className="mx-auto h-auto w-full"
+        >
+          <path
+            d="M16 32 Q 210 6 404 32"
+            stroke="#38BDF8"
+            strokeOpacity="0.12"
+            strokeWidth="1"
+            strokeDasharray="3 5"
+          />
+          <path
+            d="M16 104 Q 210 126 404 104"
+            stroke="#38BDF8"
+            strokeOpacity="0.12"
+            strokeWidth="1"
+            strokeDasharray="3 5"
+          />
+          <path
+            d="M68 82 C 130 32, 165 38, 210 64 C 255 90, 295 86, 352 44"
+            stroke="#38BDF8"
+            strokeOpacity="0.22"
+            strokeWidth="5"
+            strokeLinecap="round"
+          />
+          <path
+            d="M68 82 C 130 32, 165 38, 210 64 C 255 90, 295 86, 352 44"
+            stroke="#38BDF8"
+            strokeOpacity="0.7"
+            strokeWidth="1.75"
+            strokeDasharray="5 5"
+            strokeLinecap="round"
+          />
+          <g transform="translate(68, 82)">
+            <circle r="13" fill="#0EA5E9" fillOpacity="0.14" />
+            <circle r="5.5" fill="#070B10" stroke="#38BDF8" strokeWidth="2" />
+            <text
+              y="26"
+              textAnchor="middle"
+              fill="#94A3B8"
+              fontSize="10"
+              fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+              letterSpacing="0.06em"
+            >
+              START
+            </text>
+          </g>
+          <g transform="translate(210, 64)">
+            <circle r="14" fill="#0EA5E9" fillOpacity="0.16" />
+            <circle r="6" fill="#0EA5E9" />
+            <circle r="2.2" fill="#070B10" />
+            <text
+              y="-20"
+              textAnchor="middle"
+              fill="#CBD5E1"
+              fontSize="10"
+              fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+              letterSpacing="0.06em"
+            >
+              EXPLORE
+            </text>
+          </g>
+          <g transform="translate(352, 44)">
+            <circle r="13" fill="#10B981" fillOpacity="0.14" />
+            <circle r="5.5" fill="#070B10" stroke="#10B981" strokeWidth="2" />
+            <text
+              y="26"
+              textAnchor="middle"
+              fill="#94A3B8"
+              fontSize="10"
+              fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+              letterSpacing="0.06em"
+            >
+              DISCOVER
+            </text>
+          </g>
+        </svg>
+      </div>
+
+      <span className="mb-2.5 inline-flex items-center gap-1.5 rounded-full border border-sky-400/20 bg-sky-500/10 px-3 py-1 text-[11px] font-medium tracking-wide text-sky-300">
+        TRIP BLUEPRINT CANVAS
+      </span>
+
+      <h1 className="text-xl font-semibold tracking-tight text-[#F8FAFC] sm:text-2xl">
+        Design your custom day-by-day itinerary
+      </h1>
+
+      <p className="mt-2.5 max-w-lg text-sm leading-relaxed text-[#94A3B8]">
+        Pick a city, set your pace and interests on the left, and we'll
+        build a verified schedule with real transit times.
+      </p>
+
+      <div className="mt-7 flex flex-wrap items-center justify-center gap-2">
+        <span className="rounded-lg border border-white/[0.06] bg-[#131A24] px-3 py-1.5 text-xs font-medium text-slate-300">
+          1. AI-Curated Pacing
+        </span>
+        <span className="rounded-lg border border-white/[0.06] bg-[#131A24] px-3 py-1.5 text-xs font-medium text-slate-300">
+          2. Verified Google Places
+        </span>
+        <span className="rounded-lg border border-white/[0.06] bg-[#131A24] px-3 py-1.5 text-xs font-medium text-slate-300">
+          3. Live Walk / Transit / Drive Legs
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function RoutePlottingLoadingView({
+  destination,
+  days,
+  step,
+}: {
+  destination: string;
+  days: number;
+  step: 0 | 1 | 2;
+}) {
+  const cleanDestination = destination.trim() || "your destination";
+  const progressSteps = [
+    `Structuring daily neighborhoods & pacing for ${cleanDestination}`,
+    "Verifying real venues, addresses & ratings on Google Places",
+    "Calculating Walk, Transit & Drive legs between stops",
+  ];
+
+  return (
+    <div className="animate-panel-enter space-y-5">
+      <div className="rounded-2xl border border-white/[0.08] bg-[#0E131B] p-6 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)]">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.08] pb-5">
+          <div>
+            <div className="inline-flex items-center gap-2 text-xs font-medium text-sky-300">
+              <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-sky-400" />
+              <span>PLOTTING ROUTE TELEMETRY</span>
+            </div>
+            <h2 className="mt-1.5 text-lg font-semibold tracking-tight text-[#F8FAFC] sm:text-xl">
+              Crafting your {days}-day {cleanDestination} itinerary...
+            </h2>
+          </div>
+
+          <svg
+            viewBox="0 0 210 44"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+            aria-hidden="true"
+            className="h-11 w-48 shrink-0"
+          >
+            <path
+              d="M20 30 C 58 8, 82 10, 105 22 C 128 34, 152 34, 190 14"
+              stroke="#38BDF8"
+              strokeOpacity="0.2"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
+            <path
+              d="M20 30 C 58 8, 82 10, 105 22 C 128 34, 152 34, 190 14"
+              stroke="#38BDF8"
+              strokeWidth="2"
+              strokeDasharray="6 6"
+              strokeLinecap="round"
+              className="animate-route-dash"
+            />
+            <circle cx="20" cy="30" r="4" fill="#070B10" stroke="#38BDF8" strokeWidth="2" />
+            <circle cx="105" cy="22" r="4.5" fill="#0EA5E9" />
+            <circle cx="190" cy="14" r="4" fill="#070B10" stroke="#10B981" strokeWidth="2" />
+          </svg>
+        </div>
+
+        <ol className="mt-4 space-y-2.5">
+          {progressSteps.map((label, idx) => {
+            const isComplete = idx < step;
+            const isActive = idx === step;
+
+            return (
+              <li
+                key={label}
+                className={`flex items-center gap-3 rounded-xl border px-3.5 py-2.5 text-xs transition-colors ${
+                  isComplete
+                    ? "border-emerald-400/20 bg-emerald-500/[0.06] text-emerald-200"
+                    : isActive
+                      ? "border-sky-400/30 bg-sky-500/[0.08] text-[#F8FAFC]"
+                      : "border-white/[0.05] bg-[#131A24]/60 text-[#94A3B8]"
+                }`}
+              >
+                {isComplete ? (
+                  <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-emerald-400/40 bg-emerald-500/20 text-[11px] font-bold text-emerald-300">
+                    ✓
+                  </span>
+                ) : isActive ? (
+                  <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-sky-400/40 bg-sky-500/20">
+                    <span className="h-2 w-2 animate-ping rounded-full bg-sky-400" />
+                  </span>
+                ) : (
+                  <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-white/10 bg-[#070B10] font-mono text-[10px] text-[#94A3B8]">
+                    {idx + 1}
+                  </span>
+                )}
+                <span className="font-medium">{label}</span>
+              </li>
+            );
+          })}
+        </ol>
+      </div>
+
+      <div
+        aria-hidden="true"
+        className="rounded-2xl border border-white/[0.08] bg-[#0E131B] p-6 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)]"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
+          <div className="space-y-2">
+            <div className="flex items-center gap-2">
+              <div className="skeleton-obsidian h-5 w-14 rounded-md" />
+              <div className="skeleton-obsidian h-4 w-28 rounded-md" />
+            </div>
+            <div className="skeleton-obsidian h-6 w-64 rounded-lg" />
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="skeleton-obsidian h-7 w-40 rounded-full" />
+            <div className="skeleton-obsidian h-4 w-36 rounded-md" />
+          </div>
+        </div>
+
+        <div className="mt-4 space-y-2.5">
+          {[0, 1, 2].map((idx) => (
+            <div key={idx} className="space-y-2.5">
+              {idx > 0 && (
+                <div className="flex items-center justify-center gap-2 py-0.5">
+                  <div className="skeleton-obsidian h-6 w-28 rounded-full" />
+                  <div className="skeleton-obsidian h-6 w-40 rounded-full" />
+                </div>
+              )}
+
+              <div className="rounded-xl border border-white/[0.08] bg-[#131A24] p-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="skeleton-obsidian h-6 w-6 rounded-full" />
+                    <div className="skeleton-obsidian h-6 w-14 rounded-lg" />
+                    <div className="skeleton-obsidian h-5 w-44 rounded-md" />
+                    <div className="skeleton-obsidian h-5 w-16 rounded-md" />
+                  </div>
+                  <div className="skeleton-obsidian h-5 w-24 rounded-full" />
+                </div>
+
+                <div className="mt-3 space-y-1.5">
+                  <div className="skeleton-obsidian h-3.5 w-full rounded" />
+                  <div className="skeleton-obsidian h-3.5 w-3/4 rounded" />
+                </div>
+
+                <div className="mt-3 flex items-center justify-between border-t border-white/[0.08] pt-2.5">
+                  <div className="skeleton-obsidian h-3.5 w-48 rounded" />
+                  <div className="flex gap-1.5">
+                    <div className="skeleton-obsidian h-6 w-20 rounded-lg" />
+                    <div className="skeleton-obsidian h-6 w-24 rounded-lg" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function HomePage() {
   const [formValues, setFormValues] = useState<TripFormValues>(INITIAL_VALUES);
-  const [, setLastSubmitted] = useState<TripFormValues>(INITIAL_VALUES);
+  const [lastSubmitted, setLastSubmitted] =
+    useState<TripFormValues>(INITIAL_VALUES);
 
   const [itinerary, setItinerary] = useState<HydratedItinerary | null>(null);
   const [mapsWarning, setMapsWarning] = useState<string | null>(null);
@@ -243,7 +512,7 @@ export default function HomePage() {
   const [loadingDayNumber, setLoadingDayNumber] = useState<number | null>(null);
 
   const [loading, setLoading] = useState(false);
-  const [, setLoadingStep] = useState<0 | 1>(0);
+  const [loadingStep, setLoadingStep] = useState<0 | 1 | 2>(0);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -251,8 +520,12 @@ export default function HomePage() {
       setLoadingStep(0);
       return;
     }
-    const timer = setTimeout(() => setLoadingStep(1), 2200);
-    return () => clearTimeout(timer);
+    const stepOneTimer = setTimeout(() => setLoadingStep(1), 1800);
+    const stepTwoTimer = setTimeout(() => setLoadingStep(2), 4200);
+    return () => {
+      clearTimeout(stepOneTimer);
+      clearTimeout(stepTwoTimer);
+    };
   }, [loading]);
 
   async function generatePlan(values: TripFormValues) {
@@ -574,8 +847,55 @@ export default function HomePage() {
   const activeDays = editedDays ?? itinerary?.days ?? [];
 
   return (
-    <main className="min-h-screen bg-[#0B0D10] text-[#F8FAFC]">
-      <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+    <div className="cartographic-canvas min-h-screen text-[#F8FAFC]">
+      <header className="border-b border-white/[0.08] bg-[#070B10]/70 backdrop-blur-md">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6 lg:px-8">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-sky-400/25 bg-[#0E131B] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06)]">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+                aria-hidden="true"
+                className="h-5 w-5 text-[#38BDF8]"
+              >
+                <circle
+                  cx="12"
+                  cy="12"
+                  r="9"
+                  stroke="currentColor"
+                  strokeOpacity="0.35"
+                  strokeWidth="1.5"
+                />
+                <path
+                  d="M7.5 16.5L10.2 10.2L16.5 7.5L13.8 13.8L7.5 16.5Z"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinejoin="round"
+                />
+                <circle cx="12" cy="12" r="1.25" fill="currentColor" />
+              </svg>
+            </div>
+
+            <div>
+              <span className="block text-lg font-semibold leading-tight tracking-tight text-white">
+                AI Travel Planner
+              </span>
+              <p className="text-xs text-[#94A3B8]">
+                Custom day-by-day itineraries grounded with real places &
+                transit routes
+              </p>
+            </div>
+          </div>
+
+          <div className="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-[#0E131B]/90 px-3 py-1 text-[11px] font-medium text-slate-300 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)]">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            <span>Gemini AI · Google Places · Live Routes</span>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-7xl px-4 py-7 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[360px_minmax(0,1fr)]">
           <aside className="lg:sticky lg:top-6 lg:self-start">
             <TripConfigurator
@@ -589,44 +909,44 @@ export default function HomePage() {
 
           <div className="min-w-0 space-y-4">
             {mapsWarning && (
-              <div className="rounded-2xl border border-amber-400/30 bg-amber-500/10 p-4 text-xs text-amber-200">
+              <div className="animate-panel-enter rounded-2xl border border-amber-400/30 bg-amber-500/10 p-4 text-xs text-amber-200">
                 {mapsWarning}
               </div>
             )}
 
             {error && (
-              <div className="rounded-2xl border border-red-400/30 bg-red-500/10 p-4 text-sm text-red-200">
+              <div className="animate-panel-enter rounded-2xl border border-red-400/30 bg-red-500/10 p-4 text-sm text-red-200">
                 {error}
               </div>
             )}
 
-            {itinerary ? (
-              <ItineraryView
-                itinerary={itinerary}
-                days={activeDays}
-                loadingLegKey={loadingLegKey}
-                loadingDayNumber={loadingDayNumber}
-                onReorderStop={handleReorderStop}
-                onRemoveStop={handleRemoveStop}
-                onChangeLegMode={handleChangeLegMode}
-                onChangeDayMode={handleChangeDayMode}
-                onResetEdits={handleResetEdits}
-                hasEdits={hasEdits}
+            {loading ? (
+              <RoutePlottingLoadingView
+                destination={lastSubmitted.destination || formValues.destination}
+                days={lastSubmitted.days || formValues.days}
+                step={loadingStep}
               />
-            ) : (
-              <div className="flex min-h-[420px] flex-col items-center justify-center rounded-2xl border border-dashed border-white/10 bg-[#13171E]/60 p-8 text-center">
-                <h1 className="text-xl font-semibold text-[#F8FAFC]">
-                  Plan your next trip
-                </h1>
-                <p className="mt-2 max-w-md text-sm text-[#94A3B8]">
-                  Choose a destination, pace, and interests on the left to
-                  generate a verified, route-aware itinerary.
-                </p>
+            ) : itinerary ? (
+              <div key={itinerary.tripTitle} className="animate-panel-enter">
+                <ItineraryView
+                  itinerary={itinerary}
+                  days={activeDays}
+                  loadingLegKey={loadingLegKey}
+                  loadingDayNumber={loadingDayNumber}
+                  onReorderStop={handleReorderStop}
+                  onRemoveStop={handleRemoveStop}
+                  onChangeLegMode={handleChangeLegMode}
+                  onChangeDayMode={handleChangeDayMode}
+                  onResetEdits={handleResetEdits}
+                  hasEdits={hasEdits}
+                />
               </div>
+            ) : (
+              <TripBlueprintEmptyState />
             )}
           </div>
         </div>
-      </div>
-    </main>
+      </main>
+    </div>
   );
 }

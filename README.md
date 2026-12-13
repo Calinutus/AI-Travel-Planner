@@ -1,3 +1,6 @@
+<div align="center">
+
+
 # AI Travel Planner
 
 
@@ -104,19 +107,35 @@ Interactive Client Edits (src/app/page.tsx & ItineraryView.tsx)
 ## Guarantees vs. Fallbacks
 
 
-| Layer | Primary Execution | Failure / Edge-Case Behavior |
+- **Input & Payload Validation:**
 
-| :--- | :--- | :--- |
+  - *Primary Execution:* Client-side form guards and server-side Zod schemas (`src/lib/schemas/`) reject malformed destinations, oversized tag lists (`> 12`), and prompt bloat (`> 200` chars).
 
-| **Input & Payload Validation** | Client-side form guards + server-side Zod schemas (`src/lib/schemas/`) reject malformed destinations, oversized tag lists (`> 12`), and prompt bloat (`> 200` chars). | Returns structured `400` validation errors before invoking external AI or Maps APIs. |
+  - *Fallback:* Returns structured `400` validation errors before invoking external AI or Maps APIs.
 
-| **Venue Grounding** | Google Places lookup resolves real place IDs, coordinates, formatted addresses, and ratings (`✓ Verified`). | Unverified or non-operational candidates are filtered/replaced; stops without ratings still render cleanly with verified address grounding. |
+- **Venue Grounding:**
 
-| **Route Metrics (`POST /api/routes`)** | Queries Google Routes API (`computeRoutes`) for exact `distanceMeters` and `duration` per transport mode (`WALK`, `TRANSIT`, `DRIVE`). | Automatically falls back to Haversine straight-line distance and mode-calibrated speed estimates so leg pills and day totals never break (`0.0 km`). |
+  - *Primary Execution:* Google Places lookup resolves real place IDs, coordinates, formatted addresses, and ratings (`✓ Verified`).
 
-| **Schedule & Timestamp Sync** | Recalculates every stop's arrival/start timestamp sequentially (`previousStart + visitDuration + legDuration`) after reordering, deletion, or mode switching. | Empty days (`0` stops) or single-stop days (`0` legs) safely evaluate to `0.0 km` and hide redundant leg connectors. |
+  - *Fallback:* Unverified or non-operational candidates are filtered/replaced; stops without ratings still render cleanly with verified address grounding.
 
-| **Day-Level Transport Switcher** | Dispatches parallel recalculations via `Promise.all` across all legs in the target day and highlights the active day mode pill. | If a single leg is subsequently overridden to a different mode, the day switcher automatically enters an unhighlighted mixed-mode state. |
+- **Route Metrics (`POST /api/routes`):**
+
+  - *Primary Execution:* Queries Google Routes API (`computeRoutes`) for exact `distanceMeters` and `duration` per transport mode (`WALK`, `TRANSIT`, `DRIVE`).
+
+  - *Fallback:* Automatically falls back to Haversine straight-line distance and mode-calibrated speed estimates so leg pills and day totals never break (`0.0 km`).
+
+- **Schedule & Timestamp Sync:**
+
+  - *Primary Execution:* Recalculates every stop's arrival/start timestamp sequentially (`previousStart + visitDuration + legDuration`) after reordering, deletion, or mode switching.
+
+  - *Fallback:* Empty days (`0` stops) or single-stop days (`0` legs) safely evaluate to `0.0 km` and hide redundant leg connectors.
+
+- **Day-Level Transport Switcher:**
+
+  - *Primary Execution:* Dispatches parallel recalculations via `Promise.all` across all legs in the target day and highlights the active day mode pill.
+
+  - *Fallback:* If a single leg is subsequently overridden to a different mode, the day switcher automatically enters an unhighlighted mixed-mode state.
 
 
 ---
@@ -125,13 +144,19 @@ Interactive Client Edits (src/app/page.tsx & ItineraryView.tsx)
 ## API Reference
 
 
-| Endpoint | Method | Request Body | Response |
+- **`POST /api/plan`**
 
-| :--- | :--- | :--- | :--- |
+  - *Request Body:* `{ destination, days, pace, budget, interests, notes? }`
 
-| `/api/plan` | `POST` | `{ destination, days, pace, budget, interests, notes? }` | Validated, Google Places-grounded multi-day itinerary with initial inter-stop route legs. |
+  - *Response:* Validated, Google Places-grounded multi-day itinerary with initial inter-stop route legs.
 
-| `/api/routes` | `POST` | **Single leg:** `{ origin, destination, travelMode }`<br>**Batch day:** `{ travelMode, stops }` | Route `distanceMeters` and `durationSeconds` computed via Google Routes `computeRoutes` (or Haversine fallback). |
+- **`POST /api/routes`**
+
+  - *Request Body (Single leg):* `{ origin, destination, travelMode }`
+
+  - *Request Body (Batch day):* `{ travelMode, stops }`
+
+  - *Response:* Route `distanceMeters` and `durationSeconds` computed via Google Routes `computeRoutes` (or Haversine fallback).
 
 
 ---
@@ -140,21 +165,17 @@ Interactive Client Edits (src/app/page.tsx & ItineraryView.tsx)
 ## Interactive Controls
 
 
-| Action | UI Control | State & Schedule Effect |
+- **Quick Presets** (`TripConfigurator`): Populates destination, day count, pace, budget, and curated interests in one click.
 
-| :--- | :--- | :--- |
+- **Reorder Stops** (`@dnd-kit/sortable` drag handle): Updates stop sequence optimistically, rebuilds inter-stop legs, and shifts all downstream start times chronologically.
 
-| **Quick Presets** | Preset cards in `TripConfigurator` | Populates destination, day count, pace, budget, and curated interests in one click. |
+- **Switch Single Leg Mode** (`Walk` · `Transit` · `Drive` pill between stops): Calls `POST /api/routes` for that leg, updates leg distance/duration, recalculates subsequent stop start times, and updates day total distance.
 
-| **Reorder Stops** | Drag handle (`@dnd-kit/sortable`) within a day | Updates stop sequence optimistically, rebuilds inter-stop legs, and shifts all downstream start times chronologically. |
+- **Switch Full Day Mode** (`Walk` · `Transit` · `Drive` pill in Day header): Runs parallel leg recalculations (`Promise.all`) across the entire day and syncs the day-level active mode indicator.
 
-| **Switch Single Leg Mode** | `Walk` · `Transit` · `Drive` pill between two stops | Calls `POST /api/routes` for that leg, updates leg distance/duration, recalculates subsequent stop start times, and updates day total distance. |
+- **Remove Stop** (`Remove` button on stop card): Removes the venue, bridges adjacent stops with an updated leg, and recomputes active minutes and total distance.
 
-| **Switch Full Day Mode** | `Walk` · `Transit` · `Drive` pill in Day header | Runs parallel leg recalculations (`Promise.all`) across the entire day and syncs the day-level active mode indicator. |
-
-| **Remove Stop** | `Remove` button on any stop card | Removes the venue, bridges adjacent stops with an updated leg, and recomputes active minutes and total distance. |
-
-| **Export Itinerary** | `Copy Itinerary` button | Formats the active itinerary (day headers, focus, active time, total distance, stop timestamps, addresses, and leg summaries) as clean Markdown to the clipboard. |
+- **Export Itinerary** (`Copy Itinerary` button): Formats the active itinerary (day headers, focus, active time, total distance, stop timestamps, addresses, and leg summaries) as clean Markdown to the clipboard.
 
 
 ---

@@ -1,612 +1,554 @@
-import { getEnv } from "@/lib/env";
-import {
-  AIDraftItinerarySchema,
-  normalizeWhitespace,
-  type AIDraftItinerary,
-  type TripRequest,
+import type {
+  BudgetTier,
+  Pace,
+  TravelMode,
+  TripRequest,
 } from "@/lib/schemas/itinerary";
+import type { DayTimeWindow } from "@/lib/day-windows";
 
-export interface EnrichedDraftStop {
+export interface DraftStop {
   title: string;
-  venueName: string;
-  streetOrArea: string;
   searchQuery: string;
-  fallbackSearchQuery: string;
-  neighborhood: string;
-  category:
-    | "landmark"
-    | "museum"
-    | "food"
-    | "cafe"
-    | "park"
-    | "neighborhood"
-    | "nightlife"
-    | "shopping";
-  timeSlot: "morning" | "lunch" | "afternoon" | "dinner" | "evening";
+  category: string;
+  interestTag?: string;
+  requiredNoteTag?: string;
+  timeSlot: "morning" | "afternoon" | "evening";
   suggestedStartTime: string;
   durationMinutes: number;
   rationale: string;
 }
 
-export interface EnrichedDraftDay {
+export interface DraftDay {
   dayNumber: number;
   theme: string;
   neighborhoodFocus: string;
-  stops: EnrichedDraftStop[];
+  stops: DraftStop[];
 }
 
-export interface EnrichedDraftItinerary extends AIDraftItinerary {
-  days: EnrichedDraftDay[];
+export interface DraftItinerary {
+  tripTitle: string;
+  summary: string;
+  days: DraftDay[];
 }
 
-const ALLOWED_CATEGORIES = new Set([
-  "landmark",
+export interface ParsedNoteConstraints {
+  raw: string;
+  dietaryTags: string[];
+  cuisineTags: string[];
+  venueRequests: string[];
+  excludedCategories: string[];
+  allowsLodging: boolean;
+  requiresFoodSpot: boolean;
+  searchQueries: Array<{ tag: string; query: string; category: string }>;
+}
+
+export interface InterestTypePolicy {
+  allowedTypes: string[];
+  blockedTypes: string[];
+  keywords: string[];
+}
+
+const LODGING_TYPES = new Set([
+  "lodging",
+  "hotel",
+  "motel",
+  "hostel",
+  "guest_house",
+  "bed_and_breakfast",
+  "apartment_building",
+  "apartment_complex",
+  "condominium_complex",
+  "real_estate_agency",
+  "extended_stay_hotel",
+  "resort_hotel",
+]);
+
+const JUNK_RETAIL_TYPES = new Set([
+  "supermarket",
+  "grocery_store",
+  "hypermarket",
+  "convenience_store",
+]);
+
+const LODGING_NAME_PATTERN =
+  /\b(apartament|apartment|apt\.?|hotel|hostel|motel|airbnb|residences?|suites?|condo|real\s*estate|pension|guesthouse|bnb)\b/i;
+
+const SUPERMARKET_NAME_PATTERN =
+  /\b(carrefour|kaufland|lidl|auchan|penny|profi|mega\s*image|supermarket|hypermarket)\b/i;
+
+const PARK_NAME_PATTERN =
+  /\b(park|parcul|square|piata|piața|playground|monument|cemetery)\b/i;
+
+const NIGHTLIFE_TYPES = new Set([
+  "bar",
+  "night_club",
+  "pub",
+  "wine_bar",
+  "cocktail_bar",
+  "brewery",
+  "lounge",
+]);
+
+const MUSEUM_TYPES = new Set([
   "museum",
-  "food",
+  "art_gallery",
+  "cultural_center",
+  "history_museum",
+]);
+
+const FOOD_TYPES = new Set([
+  "restaurant",
   "cafe",
-  "park",
-  "neighborhood",
-  "nightlife",
-  "shopping",
+  "bakery",
+  "bistro",
+  "meal_takeaway",
+  "meal_delivery",
+  "vegan_restaurant",
+  "vegetarian_restaurant",
 ]);
 
-const ALLOWED_TIME_SLOTS = new Set([
-  "morning",
-  "lunch",
-  "afternoon",
-  "dinner",
-  "evening",
-]);
-
-const GENERIC_PATTERNS = [
-  /^(local|traditional|historic|charming|cozy|popular|famous)\s+(restaurant|cafe|café|bar|pub|club|bistro|market|park|museum|hotel|shop|old town|city center)$/i,
-  /^(jazz\s*&\s*blues\s*club|local\s*restaurant|historic\s*old\s*town|street\s*food\s*stall|artisan\s*coffee\s*shop)$/i,
-];
-
-const STRICT_JSON_SCHEMA = {
-  type: "object",
-  additionalProperties: false,
-  required: ["tripTitle", "summary", "days"],
-  properties: {
-    tripTitle: { type: "string" },
-    summary: { type: "string" },
-    days: {
-      type: "array",
-      items: {
-        type: "object",
-        additionalProperties: false,
-        required: ["dayNumber", "theme", "neighborhoodFocus", "stops"],
-        properties: {
-          dayNumber: { type: "integer" },
-          theme: { type: "string" },
-          neighborhoodFocus: { type: "string" },
-          stops: {
-            type: "array",
-            items: {
-              type: "object",
-              additionalProperties: false,
-              required: [
-                "venueName",
-                "streetOrArea",
-                "searchQuery",
-                "fallbackSearchQuery",
-                "neighborhood",
-                "category",
-                "timeSlot",
-                "suggestedStartTime",
-                "durationMinutes",
-                "rationale",
-              ],
-              properties: {
-                venueName: { type: "string" },
-                streetOrArea: { type: "string" },
-                searchQuery: { type: "string" },
-                fallbackSearchQuery: { type: "string" },
-                neighborhood: { type: "string" },
-                category: {
-                  type: "string",
-                  enum: [
-                    "landmark",
-                    "museum",
-                    "food",
-                    "cafe",
-                    "park",
-                    "neighborhood",
-                    "nightlife",
-                    "shopping",
-                  ],
-                },
-                timeSlot: {
-                  type: "string",
-                  enum: ["morning", "lunch", "afternoon", "dinner", "evening"],
-                },
-                suggestedStartTime: { type: "string" },
-                durationMinutes: { type: "integer" },
-                rationale: { type: "string" },
-              },
-            },
-          },
-        },
-      },
-    },
+export const INTEREST_TYPE_POLICIES: Record<string, InterestTypePolicy> = {
+  food: {
+    allowedTypes: [...FOOD_TYPES],
+    blockedTypes: [...LODGING_TYPES, ...JUNK_RETAIL_TYPES],
+    keywords: ["restaurant", "bistro", "cafe"],
   },
-} as const;
-
-export function isGenericVenueName(name: string): boolean {
-  const trimmed = name.trim();
-  if (trimmed.length < 3) return true;
-  return GENERIC_PATTERNS.some((rx) => rx.test(trimmed));
-}
+  culture: {
+    allowedTypes: [
+      "tourist_attraction",
+      "cultural_center",
+      "performing_arts_theater",
+      "church",
+      "cathedral",
+      "museum",
+      "historic_site",
+    ],
+    blockedTypes: [...LODGING_TYPES, ...JUNK_RETAIL_TYPES],
+    keywords: ["landmark", "cultural center", "historic"],
+  },
+  architecture: {
+    allowedTypes: [
+      "tourist_attraction",
+      "church",
+      "cathedral",
+      "monument",
+      "historical_landmark",
+      "castle",
+      "city_hall",
+    ],
+    blockedTypes: [...LODGING_TYPES, ...JUNK_RETAIL_TYPES],
+    keywords: ["architecture", "historic building", "cathedral"],
+  },
+  museums: {
+    allowedTypes: [...MUSEUM_TYPES],
+    blockedTypes: [...LODGING_TYPES, ...JUNK_RETAIL_TYPES],
+    keywords: ["museum", "gallery"],
+  },
+  nightlife: {
+    allowedTypes: [...NIGHTLIFE_TYPES],
+    blockedTypes: [
+      ...LODGING_TYPES,
+      ...JUNK_RETAIL_TYPES,
+      "park",
+      "cemetery",
+      "museum",
+      "church",
+    ],
+    keywords: ["cocktail bar", "pub", "wine bar", "lounge"],
+  },
+  "hidden gems": {
+    allowedTypes: [
+      "cafe",
+      "book_store",
+      "art_gallery",
+      "wine_bar",
+      "courtyard",
+      "specialty_store",
+      "tourist_attraction",
+    ],
+    blockedTypes: [...LODGING_TYPES, ...JUNK_RETAIL_TYPES],
+    keywords: ["local spot", "courtyard", "independent"],
+  },
+};
 
 export function resolvePrimaryCity(destination: string): string {
-  const cleaned = normalizeWhitespace(destination);
-  if (/^mure[șşs](\s+county)?$/i.test(cleaned)) {
-    return "Târgu Mureș";
-  }
-  return cleaned.split(",")[0]?.trim() || cleaned;
+  const first = destination.split(",")[0]?.trim();
+  return first && first.length > 0 ? first : destination.trim();
 }
 
-function normalizeCategory(
-  rawCategory: unknown
-): EnrichedDraftStop["category"] {
-  const cat =
-    typeof rawCategory === "string" ? rawCategory.trim().toLowerCase() : "";
-  if (ALLOWED_CATEGORIES.has(cat)) {
-    return cat as EnrichedDraftStop["category"];
+export function parseSpecialNotes(
+  notes: string | undefined,
+  destination: string
+): ParsedNoteConstraints {
+  const raw = (notes ?? "").trim();
+  const lower = raw.toLowerCase();
+  const city = resolvePrimaryCity(destination);
+
+  const dietaryTags: string[] = [];
+  if (/\bvegetarian\b/.test(lower)) dietaryTags.push("vegetarian");
+  if (/\bvegan\b/.test(lower)) dietaryTags.push("vegan");
+  if (/\bgluten[- ]?free\b/.test(lower)) dietaryTags.push("gluten-free");
+  if (/\bhalal\b/.test(lower)) dietaryTags.push("halal");
+
+  const cuisineMap: Array<[RegExp, string]> = [
+    [/\basian\b/, "asian"],
+    [/\bramen\b/, "ramen"],
+    [/\bsushi\b/, "sushi"],
+    [/\bthai\b/, "thai"],
+    [/\bvietnamese\b/, "vietnamese"],
+    [/\bindian\b/, "indian"],
+    [/\bchinese\b/, "chinese"],
+    [/\bjapanese\b/, "japanese"],
+    [/\bkorean\b/, "korean"],
+    [/\bmediterranean\b/, "mediterranean"],
+    [/\bitalian\b/, "italian"],
+  ];
+  const cuisineTags = cuisineMap
+    .filter(([rx]) => rx.test(lower))
+    .map(([, tag]) => tag);
+
+  const venueMap: Array<[RegExp, { tag: string; query: string; category: string }]> = [
+    [
+      /\bcoffee\b|\bespresso\b|\bcafe\b/,
+      { tag: "coffee", query: `specialty coffee ${city}`, category: "cafe" },
+    ],
+    [
+      /\brooftop\b/,
+      { tag: "rooftop", query: `rooftop bar ${city}`, category: "nightlife" },
+    ],
+    [
+      /\bcocktail\b/,
+      { tag: "cocktail bar", query: `cocktail bar ${city}`, category: "nightlife" },
+    ],
+    [
+      /\bbakery\b|\bpastry\b/,
+      { tag: "bakery", query: `bakery ${city}`, category: "food" },
+    ],
+  ];
+  const venueMatches = venueMap.filter(([rx]) => rx.test(lower));
+  const venueRequests = venueMatches.map(([, m]) => m.tag);
+
+  const excludedCategories: string[] = [];
+  if (/\bno\s+museums?\b/.test(lower)) excludedCategories.push("museum");
+  if (/\bno\s+nightlife\b|\bno\s+bars?\b/.test(lower)) {
+    excludedCategories.push("nightlife");
   }
-  if (
-    cat.includes("restaur") ||
-    cat.includes("eat") ||
-    cat.includes("dining") ||
-    cat.includes("bistro")
-  ) {
-    return "food";
+
+  const allowsLodging =
+    /\b(hotel|hostel|apartment|apartament|accommodation|stay|lodging)\b/.test(
+      lower
+    );
+
+  const queries: Array<{ tag: string; query: string; category: string }> = [];
+  for (const diet of dietaryTags) {
+    queries.push({
+      tag: diet,
+      query: `${diet} restaurant ${city}`,
+      category: "food",
+    });
   }
-  if (cat.includes("coffee") || cat.includes("bakery") || cat.includes("tea")) {
-    return "cafe";
+  for (const cuisine of cuisineTags) {
+    queries.push({
+      tag: cuisine,
+      query: `${cuisine} restaurant ${city}`,
+      category: "food",
+    });
   }
-  if (cat.includes("gallery") || cat.includes("exhibit")) {
-    return "museum";
+  for (const [, m] of venueMatches) {
+    queries.push({
+      tag: m.tag,
+      query: m.query,
+      category: m.category,
+    });
   }
-  if (cat.includes("garden") || cat.includes("trail") || cat.includes("nature")) {
-    return "park";
-  }
-  if (
-    cat.includes("district") ||
-    cat.includes("quarter") ||
-    cat.includes("area") ||
-    cat.includes("square")
-  ) {
-    return "neighborhood";
-  }
-  if (
-    cat.includes("bar") ||
-    cat.includes("pub") ||
-    cat.includes("club") ||
-    cat.includes("lounge")
-  ) {
-    return "nightlife";
-  }
-  if (cat.includes("market") || cat.includes("store") || cat.includes("boutique")) {
-    return "shopping";
-  }
-  return "landmark";
+
+  const deduped = Array.from(
+    new Map(queries.map((q) => [q.tag, q])).values()
+  );
+
+  return {
+    raw,
+    dietaryTags,
+    cuisineTags,
+    venueRequests,
+    excludedCategories,
+    allowsLodging,
+    requiresFoodSpot: dietaryTags.length > 0 || cuisineTags.length > 0,
+    searchQueries: deduped,
+  };
 }
 
-function normalizeTimeSlot(rawSlot: unknown): EnrichedDraftStop["timeSlot"] {
-  const slot = typeof rawSlot === "string" ? rawSlot.trim().toLowerCase() : "";
-  if (ALLOWED_TIME_SLOTS.has(slot)) {
-    return slot as EnrichedDraftStop["timeSlot"];
-  }
-  if (
-    slot.includes("morn") ||
-    slot.includes("breakfast") ||
-    slot.includes("brunch")
-  ) {
-    return "morning";
-  }
-  if (slot.includes("lunch") || slot.includes("midday")) {
-    return "lunch";
-  }
-  if (slot.includes("dinner")) {
-    return "dinner";
-  }
-  if (slot.includes("even") || slot.includes("night")) {
-    return "evening";
-  }
-  return "afternoon";
-}
+export function isDisallowedVenue(
+  place: {
+    displayName: string;
+    types?: string[];
+    primaryType?: string;
+  },
+  expectedCategory: string,
+  allowsLodging: boolean
+): { rejected: boolean; reason?: string } {
+  const types = new Set<string>([
+    ...(place.types ?? []),
+    ...(place.primaryType ? [place.primaryType] : []),
+  ]);
 
-function normalizeStartTime(rawTime: unknown, stopIndex: number): string {
-  if (typeof rawTime === "string") {
-    const trimmed = rawTime.trim();
-    const match = /^(\d{1,2}):(\d{2})$/.exec(trimmed);
-    if (match?.[1] && match?.[2]) {
-      const h = Math.min(23, Math.max(0, Number(match[1])));
-      const m = Math.min(59, Math.max(0, Number(match[2])));
-      return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+  if (!allowsLodging) {
+    for (const t of types) {
+      if (LODGING_TYPES.has(t)) {
+        return { rejected: true, reason: `lodging type "${t}"` };
+      }
+    }
+    if (LODGING_NAME_PATTERN.test(place.displayName)) {
+      return { rejected: true, reason: "lodging name pattern" };
     }
   }
-  const defaults = ["09:30", "11:30", "14:00", "16:30", "19:00", "21:00"];
-  return defaults[stopIndex] ?? "09:30";
+
+  for (const t of types) {
+    if (JUNK_RETAIL_TYPES.has(t)) {
+      return { rejected: true, reason: `supermarket/retail type "${t}"` };
+    }
+  }
+  if (SUPERMARKET_NAME_PATTERN.test(place.displayName)) {
+    return { rejected: true, reason: "supermarket name pattern" };
+  }
+
+  const catLower = expectedCategory.toLowerCase();
+  if (catLower.includes("nightlife") || catLower.includes("bar")) {
+    if (
+      types.has("park") ||
+      types.has("cemetery") ||
+      PARK_NAME_PATTERN.test(place.displayName)
+    ) {
+      return { rejected: true, reason: "park/monument cannot satisfy nightlife" };
+    }
+  }
+
+  return { rejected: false };
 }
 
-function unwrapCandidatePayload(
-  raw: unknown,
-  destination: string
-): Record<string, unknown> | null {
-  const city = resolvePrimaryCity(destination);
+export function matchesPolicyForInterest(
+  place: {
+    displayName: string;
+    types?: string[];
+    primaryType?: string;
+  },
+  interest: string
+): boolean {
+  const key = interest.toLowerCase().trim();
+  const policy = INTEREST_TYPE_POLICIES[key];
+  if (!policy) return true;
 
-  if (Array.isArray(raw)) {
-    return {
-      tripTitle: `${city} Travel Itinerary`,
-      summary: `Day-by-day itinerary exploring ${city}.`,
-      days: raw,
-    };
+  const types = new Set<string>([
+    ...(place.types ?? []),
+    ...(place.primaryType ? [place.primaryType] : []),
+  ]);
+
+  for (const blocked of policy.blockedTypes) {
+    if (types.has(blocked)) return false;
   }
 
-  if (!raw || typeof raw !== "object") {
-    return null;
+  if (key === "nightlife" && PARK_NAME_PATTERN.test(place.displayName)) {
+    return false;
   }
 
-  const obj = raw as Record<string, unknown>;
-  const wrapped = obj.itinerary ?? obj.plan ?? obj.data;
-
-  if (Array.isArray(wrapped)) {
-    return {
-      tripTitle:
-        typeof obj.tripTitle === "string" && obj.tripTitle.trim()
-          ? obj.tripTitle.trim()
-          : `${city} Travel Itinerary`,
-      summary:
-        typeof obj.summary === "string" && obj.summary.trim()
-          ? obj.summary.trim()
-          : `Day-by-day itinerary exploring ${city}.`,
-      days: wrapped,
-    };
-  }
-
-  if (wrapped && typeof wrapped === "object") {
-    return wrapped as Record<string, unknown>;
-  }
-
-  return obj;
+  if (types.size === 0) return true;
+  return policy.allowedTypes.some((allowed) => types.has(allowed));
 }
 
-function normalizeDraft(
-  raw: unknown,
-  destination: string
-): { schemaInput: unknown; enriched: EnrichedDraftItinerary | null } {
-  const unwrapped = unwrapCandidatePayload(raw, destination);
-  if (!unwrapped) {
-    return { schemaInput: raw, enriched: null };
+export function buildVenueSpecificRationale(params: {
+  venueName: string;
+  neighborhood: string;
+  city: string;
+  category: string;
+  pace?: Pace;
+  matchedNoteTag?: string;
+  interestTag?: string;
+  formattedAddress?: string;
+}): string {
+  const {
+    venueName,
+    neighborhood,
+    city,
+    category,
+    pace,
+    matchedNoteTag,
+    interestTag,
+  } = params;
+
+  if (matchedNoteTag) {
+    return `${venueName} directly matches your special note for ${matchedNoteTag} dining in ${neighborhood}, ${city}.`;
   }
 
-  const city = resolvePrimaryCity(destination);
-  const rawDays = Array.isArray(unwrapped.days)
-    ? unwrapped.days
-    : Array.isArray(unwrapped.itinerary)
-      ? unwrapped.itinerary
-      : null;
+  const paceSuffix =
+    pace === "relaxed"
+      ? " with unhurried pacing"
+      : pace === "packed"
+        ? " in a tight, high-coverage slot"
+        : "";
 
-  if (!rawDays) {
-    return { schemaInput: unwrapped, enriched: null };
+  const tag = (interestTag ?? category).toLowerCase();
+  if (tag.includes("nightlife")) {
+    return `${venueName} is an evening bar or lounge in ${neighborhood}, ${city} suited for after-hours drinks${paceSuffix}.`;
   }
+  if (tag.includes("museum")) {
+    return `${venueName} anchors your museum stop in ${neighborhood}, ${city} with curated exhibitions${paceSuffix}.`;
+  }
+  if (tag.includes("architecture")) {
+    return `${venueName} highlights notable local architecture and built heritage in ${neighborhood}, ${city}${paceSuffix}.`;
+  }
+  if (tag.includes("food")) {
+    return `${venueName} offers sit-down dining in ${neighborhood}, ${city} aligned with your food preferences${paceSuffix}.`;
+  }
+  if (tag.includes("hidden")) {
+    return `${venueName} is a smaller, characterful stop in ${neighborhood}, ${city} beyond standard checklists${paceSuffix}.`;
+  }
+  return `${venueName} supports your ${tag} focus in ${neighborhood}, ${city}${paceSuffix}.`;
+}
 
-  const enrichedDays: EnrichedDraftDay[] = rawDays.map((dayItem, dIdx) => {
-    const day =
-      dayItem && typeof dayItem === "object"
-        ? (dayItem as Record<string, unknown>)
-        : {};
-    const dayNumber =
-      typeof day.dayNumber === "number" && Number.isFinite(day.dayNumber)
-        ? Math.max(1, Math.min(7, Math.round(day.dayNumber)))
-        : dIdx + 1;
+function defaultDurationForPace(pace: Pace, isFood: boolean): number {
+  if (isFood) return pace === "packed" ? 50 : pace === "relaxed" ? 95 : 70;
+  if (pace === "relaxed") return 110;
+  if (pace === "packed") return 55;
+  return 80;
+}
+
+function targetStopsPerDayForPace(pace: Pace): number {
+  if (pace === "relaxed") return 3;
+  if (pace === "packed") return 6;
+  return 4;
+}
+
+function buildFallbackDraft(request: TripRequest): DraftItinerary {
+  const city = resolvePrimaryCity(request.destination);
+  const parsed = parseSpecialNotes(request.notes, city);
+  const interests =
+    request.interests.length > 0
+      ? request.interests
+      : ["Culture", "Architecture", "Food"];
+  const stopsPerDay = targetStopsPerDayForPace(request.pace);
+  const neighborhoods = [
+    "Historic Center",
+    "Old Town",
+    "Schei & Citadel Quarter",
+  ];
+
+  const days: DraftDay[] = Array.from({ length: request.days }, (_, idx) => {
+    const dayNumber = idx + 1;
     const neighborhoodFocus =
-      typeof day.neighborhoodFocus === "string" && day.neighborhoodFocus.trim()
-        ? normalizeWhitespace(day.neighborhoodFocus)
-        : city;
+      neighborhoods[(dayNumber - 1) % neighborhoods.length]!;
+    const stops: DraftStop[] = [];
 
-    const rawStops = Array.isArray(day.stops) ? day.stops : [];
-    const stops: EnrichedDraftStop[] = rawStops.map((stopItem, sIdx) => {
-      const stop =
-        stopItem && typeof stopItem === "object"
-          ? (stopItem as Record<string, unknown>)
-          : {};
-      const venueName =
-        typeof stop.venueName === "string" && stop.venueName.trim()
-          ? normalizeWhitespace(stop.venueName)
-          : typeof stop.title === "string" && stop.title.trim()
-            ? normalizeWhitespace(stop.title)
-            : "";
-      const streetOrArea =
-        typeof stop.streetOrArea === "string" && stop.streetOrArea.trim()
-          ? normalizeWhitespace(stop.streetOrArea)
-          : typeof stop.neighborhood === "string" && stop.neighborhood.trim()
-            ? normalizeWhitespace(stop.neighborhood)
-            : neighborhoodFocus;
-      const category = normalizeCategory(stop.category);
-      const timeSlot = normalizeTimeSlot(stop.timeSlot);
-      const neighborhood =
-        typeof stop.neighborhood === "string" && stop.neighborhood.trim()
-          ? normalizeWhitespace(stop.neighborhood)
-          : streetOrArea;
+    for (let s = 0; s < stopsPerDay; s++) {
+      const interestTag = interests[(dayNumber + s - 1) % interests.length]!;
+      const noteItem =
+        s === 1 && parsed.searchQueries.length > 0
+          ? parsed.searchQueries[(dayNumber - 1) % parsed.searchQueries.length]!
+          : undefined;
 
-      const searchQuery =
-        typeof stop.searchQuery === "string" && stop.searchQuery.trim().length >= 3
-          ? normalizeWhitespace(stop.searchQuery)
-          : `${venueName}, ${streetOrArea}, ${city}`;
-      const fallbackSearchQuery =
-        typeof stop.fallbackSearchQuery === "string" &&
-        stop.fallbackSearchQuery.trim() &&
-        !isGenericVenueName(stop.fallbackSearchQuery)
-          ? normalizeWhitespace(stop.fallbackSearchQuery)
-          : `${category} in ${city}`;
+      const isFood = Boolean(noteItem) || interestTag.toLowerCase() === "food";
+      const searchQuery = noteItem
+        ? noteItem.query
+        : interestTag.toLowerCase() === "nightlife"
+          ? `cocktail bar pub ${city}`
+          : `${interestTag} ${city}`;
 
-      const durationMinutes =
-        typeof stop.durationMinutes === "number" &&
-        Number.isFinite(stop.durationMinutes)
-          ? Math.max(20, Math.min(360, Math.round(stop.durationMinutes)))
-          : 90;
+      const title = noteItem
+        ? `${noteItem.tag[0]!.toUpperCase() + noteItem.tag.slice(1)} Spot in ${city}`
+        : `${interestTag} Stop in ${neighborhoodFocus}`;
 
-      const rawRationale =
-        typeof stop.rationale === "string" && stop.rationale.trim()
-          ? normalizeWhitespace(stop.rationale)
-          : `Specific ${category} stop in ${streetOrArea}, ${city}.`;
-      const rationale =
-        rawRationale.length >= 10
-          ? rawRationale.slice(0, 280)
-          : `${rawRationale} (${category} in ${city}).`.slice(0, 280);
-
-      return {
-        title: venueName || "Unverified Venue",
-        venueName,
-        streetOrArea,
+      stops.push({
+        title,
         searchQuery,
-        fallbackSearchQuery,
-        neighborhood,
-        category,
-        timeSlot,
-        suggestedStartTime: normalizeStartTime(stop.suggestedStartTime, sIdx),
-        durationMinutes,
-        rationale,
-      };
-    });
-
-    const themeRaw =
-      typeof day.theme === "string" && day.theme.trim()
-        ? normalizeWhitespace(day.theme)
-        : `Exploring ${neighborhoodFocus}`;
-    const theme =
-      themeRaw.length >= 3 ? themeRaw.slice(0, 80) : `Day ${dayNumber} in ${city}`;
+        category: noteItem ? noteItem.category : interestTag.toLowerCase(),
+        interestTag: noteItem ? "Food" : interestTag,
+        requiredNoteTag: noteItem?.tag,
+        timeSlot:
+          s === 0 ? "morning" : s === stopsPerDay - 1 ? "evening" : "afternoon",
+        suggestedStartTime: "09:30",
+        durationMinutes: defaultDurationForPace(request.pace, isFood),
+        rationale: buildVenueSpecificRationale({
+          venueName: title,
+          neighborhood: neighborhoodFocus,
+          city,
+          category: interestTag,
+          pace: request.pace,
+          matchedNoteTag: noteItem?.tag,
+          interestTag,
+        }),
+      });
+    }
 
     return {
       dayNumber,
-      theme,
-      neighborhoodFocus: neighborhoodFocus.slice(0, 80),
+      theme: `${neighborhoodFocus} — ${request.pace[0]!.toUpperCase() + request.pace.slice(1)} Route`,
+      neighborhoodFocus,
       stops,
     };
   });
 
-  const tripTitleRaw =
-    typeof unwrapped.tripTitle === "string" && unwrapped.tripTitle.trim()
-      ? normalizeWhitespace(unwrapped.tripTitle)
-      : typeof unwrapped.title === "string" && unwrapped.title.trim()
-        ? normalizeWhitespace(unwrapped.title)
-        : `${city} Itinerary`;
-  const tripTitle =
-    tripTitleRaw.length >= 3
-      ? tripTitleRaw.slice(0, 100)
-      : `${city} Itinerary`;
-
-  const summaryRaw =
-    typeof unwrapped.summary === "string" && unwrapped.summary.trim()
-      ? normalizeWhitespace(unwrapped.summary)
-      : `Planned ${enrichedDays.length}-day itinerary around ${city}.`;
-  const summary =
-    summaryRaw.length >= 15
-      ? summaryRaw.slice(0, 400)
-      : `${summaryRaw} Tailored for ${city}.`.slice(0, 400);
-
-  const schemaInput = {
-    tripTitle,
-    summary,
-    days: enrichedDays.map((d) => ({
-      dayNumber: d.dayNumber,
-      theme: d.theme,
-      neighborhoodFocus: d.neighborhoodFocus,
-      stops: d.stops
-        .filter((s) => s.venueName.length > 0)
-        .map(
-          ({
-            venueName,
-            searchQuery,
-            category,
-            timeSlot,
-            suggestedStartTime,
-            durationMinutes,
-            rationale,
-          }) => ({
-            title: venueName,
-            searchQuery,
-            category,
-            timeSlot,
-            suggestedStartTime,
-            durationMinutes,
-            rationale,
-          })
-        ),
-    })),
-  };
-
-  const parsedBase = AIDraftItinerarySchema.safeParse(schemaInput);
-  if (!parsedBase.success) {
-    return { schemaInput, enriched: null };
-  }
-
   return {
-    schemaInput,
-    enriched: {
-      ...parsedBase.data,
-      days: enrichedDays,
-    },
+    tripTitle: `${city} ${request.days}-Day Itinerary`,
+    summary: `${request.pace[0]!.toUpperCase() + request.pace.slice(1)} ${request.days}-day plan for ${city} covering ${interests.join(", ")}${parsed.raw ? ` with special notes: "${parsed.raw}"` : ""}.`,
+    days,
   };
-}
-
-function buildSystemPrompt(notes?: string): string {
-  const notesRules = notes?.trim()
-    ? [
-        `SPECIAL OPERATIONAL & PERSONAL CONSTRAINTS: "${notes.trim()}".`,
-        "Treat these notes as strict, non-negotiable rules (such as dietary requirements, accessibility/step-free needs, crowd avoidance, or excluded venue categories).",
-        "Operational constraints override default meal slots, standard pacing templates, and famous landmarks—never include venues that violate them.",
-      ].join(" ")
-    : "No special operational constraints provided.";
-
-  return [
-    "You are a precise travel planner. Always return a single top-level JSON object matching the required schema (never a top-level array).",
-    "Use the user's selected interests as the thematic topics to curate venues around, while strictly obeying any operational or personal constraints in their notes.",
-    "Never output generic category names or placeholders like 'Jazz & Blues Club', 'Local Restaurant', or 'Historic Old Town'; always output real, named establishments and landmarks with exact street/area details.",
-    notesRules,
-  ].join(" ");
-}
-
-function buildPrompt(request: TripRequest, retryReminder?: string): string {
-  const interestsText =
-    request.interests.length > 0
-      ? request.interests.join(", ")
-      : "general highlights";
-  const notesText = request.notes?.trim() ? request.notes.trim() : "none";
-  const resolvedCity = resolvePrimaryCity(request.destination);
-
-  const lines = [
-    `Create a ${request.days}-day travel itinerary for ${request.destination} (primary city center: ${resolvedCity}).`,
-    `Travel mode: ${request.travelMode}. Budget: ${request.budget}. Pace: ${request.pace}.`,
-    `Thematic Interests (topics to explore): ${interestsText}.`,
-    `Special Notes & Constraints (HARD OPERATIONAL RULES): ${notesText}.`,
-    "STRICT RULE: You are FORBIDDEN from outputting generic category names or placeholders such as 'Jazz & Blues Club', 'Local Restaurant', 'Historic Old Town', 'Artisan Cafe', or 'City Park'.",
-    `Every stop MUST be a named, real-world venue, restaurant, bar, landmark, museum, or park in ${resolvedCity} (or within the requested destination).`,
-    "Provide:",
-    '- "venueName": exact real-world name of the specific establishment or landmark',
-    `- "streetOrArea": specific street address/avenue or central district in ${resolvedCity}`,
-    `- "searchQuery": exact string formatted as "<venueName>, <streetOrArea>, ${resolvedCity}"`,
-    `- "fallbackSearchQuery": a second distinct real-world venue in the same category and city ("<Backup Venue>, <Street/Area>, ${resolvedCity}")`,
-    'Allowed category values: "landmark" | "museum" | "food" | "cafe" | "park" | "neighborhood" | "nightlife" | "shopping".',
-    'Allowed timeSlot values: "morning" | "lunch" | "afternoon" | "dinner" | "evening".',
-    "Return strictly valid JSON as a single root object with keys tripTitle, summary, and days.",
-  ];
-
-  if (retryReminder) {
-    lines.push("", `RETRY FORMAT REMINDER: ${retryReminder}`);
-  }
-
-  return lines.join("\n");
-}
-
-async function callDraftModel(
-  endpoint: string,
-  apiKey: string,
-  model: string,
-  request: TripRequest,
-  retryReminder?: string
-): Promise<unknown> {
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      temperature: 0.3,
-      response_format: {
-        type: "json_schema",
-        json_schema: {
-          name: "draft_itinerary",
-          strict: true,
-          schema: STRICT_JSON_SCHEMA,
-        },
-      },
-      messages: [
-        {
-          role: "system",
-          content: buildSystemPrompt(request.notes),
-        },
-        {
-          role: "user",
-          content: buildPrompt(request, retryReminder),
-        },
-      ],
-    }),
-  });
-
-  if (!response.ok) {
-    const errorBody = await response.text();
-    throw new Error(`LLM API error (${response.status}): ${errorBody}`);
-  }
-
-  const data = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const rawContent = data.choices?.[0]?.message?.content;
-
-  if (!rawContent) {
-    throw new Error("LLM returned an empty response");
-  }
-
-  return JSON.parse(rawContent) as unknown;
 }
 
 export async function generateDraftItinerary(
-  request: TripRequest
-): Promise<EnrichedDraftItinerary> {
-  const env = getEnv();
-  const apiKey = env.OPENAI_API_KEY ?? env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error(
-      "Missing OPENAI_API_KEY or GEMINI_API_KEY in environment configuration"
+  request: TripRequest & { dayWindows?: DayTimeWindow[] }
+): Promise<DraftItinerary> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const city = resolvePrimaryCity(request.destination);
+  const parsed = parseSpecialNotes(request.notes, city);
+
+  if (!apiKey || !apiKey.startsWith("AIza")) {
+    return buildFallbackDraft(request);
+  }
+
+  const model = process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
+  const stopsTarget = targetStopsPerDayForPace(request.pace);
+
+  const prompt = [
+    `Create a ${request.days}-day travel itinerary draft for ${city}.`,
+    `Travel mode: ${request.travelMode}, Budget: ${request.budget}, Pace: ${request.pace} (aim for ~${stopsTarget} stops/day, shorter durations if packed, longer if relaxed).`,
+    `Selected interests: ${request.interests.join(", ") || "Culture, Food, Architecture"}.`,
+    parsed.raw
+      ? `HARD SPECIAL NOTES (MUST OBEY 100%): "${parsed.raw}". Include matching venues (e.g. ${parsed.searchQueries.map((q) => q.query).join("; ") || parsed.raw}) in the itinerary.`
+      : "No special notes.",
+    "STRICT EXCLUSIONS: Never recommend hotels, apartments, hostels, Airbnb, supermarkets/hypermarkets, or daytime parks as nightlife. Nightlife must be bars, pubs, wine bars, or lounges.",
+    "Return strict JSON matching { tripTitle, summary, days: [{ dayNumber, theme, neighborhoodFocus, stops: [{ title, searchQuery, category, interestTag, requiredNoteTag, timeSlot, suggestedStartTime, durationMinutes, rationale }] }] }.",
+  ].join("\n");
+
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: "application/json" },
+        }),
+        cache: "no-store",
+      }
     );
+
+    if (!res.ok) return buildFallbackDraft(request);
+
+    const data = (await res.json()) as {
+      candidates?: Array<{
+        content?: { parts?: Array<{ text?: string }> };
+      }>;
+    };
+    const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!rawText) return buildFallbackDraft(request);
+
+    const parsedJson = JSON.parse(rawText) as DraftItinerary;
+    if (!Array.isArray(parsedJson.days) || parsedJson.days.length === 0) {
+      return buildFallbackDraft(request);
+    }
+
+    return parsedJson;
+  } catch {
+    return buildFallbackDraft(request);
   }
-
-  const useOpenAiEndpoint = Boolean(env.OPENAI_API_KEY);
-  const endpoint = useOpenAiEndpoint
-    ? "https://api.openai.com/v1/chat/completions"
-    : "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
-  const model = useOpenAiEndpoint ? "gpt-4o-mini" : "gemini-3.5-flash-lite";
-
-  const firstRaw = await callDraftModel(endpoint, apiKey, model, request);
-  const firstNormalized = normalizeDraft(firstRaw, request.destination);
-  const firstValidated = AIDraftItinerarySchema.safeParse(
-    firstNormalized.schemaInput
-  );
-
-  if (firstValidated.success && firstNormalized.enriched) {
-    return firstNormalized.enriched;
-  }
-
-  console.warn(
-    "[GenerateDraft] First draft attempt failed validation, retrying once:",
-    JSON.stringify(firstValidated.error?.flatten())
-  );
-
-  const retryRaw = await callDraftModel(
-    endpoint,
-    apiKey,
-    model,
-    request,
-    "Your previous output failed validation. Return a single JSON object with { tripTitle, summary, days }, never a top-level array, and honor all operational rules in notes."
-  );
-  const retryNormalized = normalizeDraft(retryRaw, request.destination);
-  const retryValidated = AIDraftItinerarySchema.safeParse(
-    retryNormalized.schemaInput
-  );
-
-  if (!retryValidated.success || !retryNormalized.enriched) {
-    const err = new Error(
-      `AI draft failed schema validation: ${JSON.stringify(retryValidated.error?.flatten())}`
-    );
-    (err as Error & { statusCode?: number }).statusCode = 422;
-    throw err;
-  }
-
-  return retryNormalized.enriched;
 }

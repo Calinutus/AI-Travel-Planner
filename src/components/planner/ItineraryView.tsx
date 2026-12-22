@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useState } from "react";
 import {
@@ -24,13 +24,19 @@ import type {
 } from "@/lib/schemas/hydrated-itinerary";
 import type { TravelMode } from "@/lib/schemas/itinerary";
 import {
-  computeDayTotalDistanceMeters,
+  computeDayTotalDistanceKm,
   formatItineraryAsMarkdown,
 } from "@/lib/itinerary-export";
+import {
+  normalizeTimeOnBlur,
+  sanitizeTimeInput,
+  type DayTimeWindow,
+} from "@/lib/day-windows";
 
 interface ItineraryViewProps {
   itinerary: HydratedItinerary;
   days: HydratedDay[];
+  removedStopIdsByDay?: Record<number, string[]>;
   loadingLegKey: string | null;
   loadingDayNumber?: number | null;
   onReorderStop: (
@@ -45,6 +51,8 @@ interface ItineraryViewProps {
     mode: TravelMode
   ) => void;
   onChangeDayMode: (dayNumber: number, mode: TravelMode) => void;
+  onUpdateDayWindow: (dayNumber: number, window: DayTimeWindow) => void;
+  onRegenerateWithWindows: (windows: DayTimeWindow[]) => void;
   onResetEdits: () => void;
   hasEdits: boolean;
 }
@@ -59,13 +67,15 @@ function getUniformDayMode(
   day: HydratedDay,
   defaultMode: TravelMode
 ): TravelMode | null {
-  if (day.stops.length < 2) return null;
+  if (day.stops.length < 2) return defaultMode;
   const modes = day.stops
     .slice(1)
-    .map((stop) => stop.legFromPreviousStop?.travelMode ?? defaultMode);
-  const first = modes[0];
-  if (!first) return null;
-  return modes.every((m) => m === first) ? first : null;
+    .map((stop) => stop.legFromPreviousStop?.travelMode)
+    .filter((m): m is TravelMode => Boolean(m));
+  const unique = new Set(modes);
+  if (unique.size === 0) return defaultMode;
+  if (unique.size === 1) return modes[0] ?? defaultMode;
+  return null;
 }
 
 function buildExactMapsUrl(stop: HydratedStop, destination: string): string {
@@ -85,7 +95,6 @@ interface SortableStopRowProps {
   dayNumber: number;
   stop: HydratedStop;
   index: number;
-  isLast: boolean;
   defaultMode: TravelMode;
   destination: string;
   copiedId: string | null;
@@ -103,7 +112,6 @@ function SortableStopRow({
   dayNumber,
   stop,
   index,
-  isLast,
   defaultMode,
   destination,
   copiedId,
@@ -133,12 +141,7 @@ function SortableStopRow({
   return (
     <div ref={setNodeRef} style={style} className="relative">
       {index > 0 && (
-        <div className="relative flex flex-wrap items-center gap-2 py-2 pl-8">
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 left-[23px] border-l border-dashed border-sky-500/20"
-          />
-
+        <div className="flex flex-wrap items-center gap-2 py-2.5 pl-2">
           <div className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/25 bg-sky-500/10 px-3 py-1 text-xs font-medium text-sky-200">
             {isLegLoading ? (
               <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-sky-300 border-t-transparent" />
@@ -187,22 +190,9 @@ function SortableStopRow({
             : "border-white/[0.08] bg-[#131A24] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)] hover:border-sky-400/30"
         }`}
       >
-        {index > 0 && (
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute top-0 left-[23px] h-4 border-l border-dashed border-sky-500/20"
-          />
-        )}
-        {!isLast && (
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute top-10 bottom-0 left-[23px] border-l border-dashed border-sky-500/20"
-          />
-        )}
-
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2.5">
-            <span className="relative z-10 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-sky-500 text-xs font-bold text-slate-950 ring-4 ring-[#131A24]">
+            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-sky-500 text-xs font-bold text-slate-950">
               {index + 1}
             </span>
 
@@ -296,17 +286,21 @@ function SortableStopRow({
 export function ItineraryView({
   itinerary,
   days,
+  removedStopIdsByDay = {},
   loadingLegKey,
   loadingDayNumber = null,
   onReorderStop,
   onRemoveStop,
   onChangeLegMode,
   onChangeDayMode,
+  onUpdateDayWindow,
+  onRegenerateWithWindows,
   onResetEdits,
   hasEdits,
 }: ItineraryViewProps) {
   const [selectedDay, setSelectedDay] = useState<number | "all">("all");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [hoursDrawerOpen, setHoursDrawerOpen] = useState(false);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -329,7 +323,10 @@ export function ItineraryView({
     try {
       await navigator.clipboard.writeText(text);
       setCopiedId(id);
-      setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 2000);
+      setTimeout(
+        () => setCopiedId((prev) => (prev === id ? null : prev)),
+        2000
+      );
     } catch {
       // Ignore clipboard permission errors
     }
@@ -351,7 +348,8 @@ export function ItineraryView({
               </span>
               <span className="text-[#94A3B8]">
                 {days.length} {days.length === 1 ? "Day" : "Days"} ·{" "}
-                {itinerary.travelMode.toLowerCase()} · {itinerary.pace} pace
+                {itinerary.travelMode.toLowerCase()} · {itinerary.pace}{" "}
+                pace
               </span>
             </div>
 
@@ -363,7 +361,18 @@ export function ItineraryView({
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setHoursDrawerOpen((prev) => !prev)}
+              className={`rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                hoursDrawerOpen
+                  ? "border-sky-400/50 bg-sky-500/15 text-sky-300"
+                  : "border-white/[0.08] bg-[#131A24] text-[#F8FAFC] hover:border-sky-400/40 hover:bg-sky-500/15"
+              }`}
+            >
+              Daily Hours
+            </button>
             {hasEdits && (
               <button
                 type="button"
@@ -382,6 +391,103 @@ export function ItineraryView({
             </button>
           </div>
         </div>
+
+        {hoursDrawerOpen && (
+          <div className="mt-4 rounded-xl border border-white/[0.08] bg-[#131A24] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
+              <div>
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-sky-300">
+                  Schedule Window Controls
+                </h3>
+                <p className="text-[11px] text-[#94A3B8]">
+                  24-hour HH:MM Start and End per day
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  onRegenerateWithWindows(
+                    days.map((d) => ({
+                      dayNumber: d.dayNumber,
+                      startTime: d.resolvedWindow?.startTime,
+                      endTime: d.resolvedWindow?.endTime,
+                    }))
+                  )
+                }
+                className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition-colors hover:bg-sky-400"
+              >
+                Regenerate with Hours
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {days.map((d) => {
+                const win = d.resolvedWindow ?? {
+                  dayNumber: d.dayNumber,
+                  startTime: "09:30",
+                  endTime: "19:30",
+                };
+                return (
+                  <div
+                    key={d.dayNumber}
+                    className="flex items-center gap-2 rounded-lg border border-white/[0.06] bg-[#0E131B] px-3 py-2"
+                  >
+                    <span className="w-14 text-xs font-medium text-[#CBD5E1]">
+                      Day {d.dayNumber}
+                    </span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={5}
+                      aria-label={`Schedule Day ${d.dayNumber} Start`}
+                      placeholder="09:00"
+                      value={win.startTime}
+                      onChange={(e) =>
+                        onUpdateDayWindow(d.dayNumber, {
+                          dayNumber: d.dayNumber,
+                          startTime: sanitizeTimeInput(e.target.value),
+                          endTime: win.endTime,
+                        })
+                      }
+                      onBlur={() =>
+                        onUpdateDayWindow(d.dayNumber, {
+                          dayNumber: d.dayNumber,
+                          startTime: normalizeTimeOnBlur(win.startTime),
+                          endTime: normalizeTimeOnBlur(win.endTime),
+                        })
+                      }
+                      className="w-20 rounded-md border border-white/[0.08] bg-[#131A24] px-2 py-1 font-mono text-xs text-[#F8FAFC] focus:border-sky-400/50 focus:outline-none"
+                    />
+                    <span className="text-xs text-[#64748B]">–</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={5}
+                      aria-label={`Schedule Day ${d.dayNumber} End`}
+                      placeholder="18:00"
+                      value={win.endTime}
+                      onChange={(e) =>
+                        onUpdateDayWindow(d.dayNumber, {
+                          dayNumber: d.dayNumber,
+                          startTime: win.startTime,
+                          endTime: sanitizeTimeInput(e.target.value),
+                        })
+                      }
+                      onBlur={() =>
+                        onUpdateDayWindow(d.dayNumber, {
+                          dayNumber: d.dayNumber,
+                          startTime: normalizeTimeOnBlur(win.startTime),
+                          endTime: normalizeTimeOnBlur(win.endTime),
+                        })
+                      }
+                      className="w-20 rounded-md border border-white/[0.08] bg-[#131A24] px-2 py-1 font-mono text-xs text-[#F8FAFC] focus:border-sky-400/50 focus:outline-none"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <div
           role="tablist"
@@ -429,12 +535,12 @@ export function ItineraryView({
           (sum, stop) => sum + stop.durationMinutes,
           0
         );
-        const totalMeters = computeDayTotalDistanceMeters(day);
-        const distanceLabel =
-          totalMeters > 0 ? `${(totalMeters / 1000).toFixed(1)} km` : "0.0 km";
-
+        const distanceKm = computeDayTotalDistanceKm(day);
         const uniformDayMode = getUniformDayMode(day, itinerary.travelMode);
         const isDayBusy = loadingDayNumber === day.dayNumber;
+        const removedForDay = removedStopIdsByDay[day.dayNumber] ?? [];
+        const wasManuallyEmptied =
+          removedForDay.length > 0 && day.stops.length === 0;
 
         function handleDragEnd(event: DragEndEvent) {
           const { active, over } = event;
@@ -460,6 +566,11 @@ export function ItineraryView({
                   <span className="text-xs font-medium text-[#94A3B8]">
                     {day.neighborhoodFocus}
                   </span>
+                  {day.resolvedWindow && (
+                    <span className="font-mono text-[11px] text-sky-300/90">
+                      {day.resolvedWindow.startTime}–{day.resolvedWindow.endTime}
+                    </span>
+                  )}
                 </div>
                 <h3 className="mt-1.5 text-lg font-semibold text-[#F8FAFC]">
                   {day.theme}
@@ -514,23 +625,50 @@ export function ItineraryView({
                 <span>·</span>
                 <span>
                   Distance:{" "}
-                  <strong className="text-[#F8FAFC]">{distanceLabel}</strong>
+                  <strong className="text-[#F8FAFC]">
+                    {distanceKm.toFixed(1)} km
+                  </strong>
                 </span>
               </div>
             </div>
 
             {day.stops.length === 0 ? (
-              <p className="mt-4 rounded-xl border border-dashed border-white/[0.08] bg-[#070B10] p-4 text-center text-sm text-[#94A3B8]">
-                All stops removed for Day {day.dayNumber}. Click{" "}
-                <button
-                  type="button"
-                  onClick={onResetEdits}
-                  className="font-medium text-sky-300 underline hover:text-sky-200"
-                >
-                  Reset Edits
-                </button>{" "}
-                to restore them.
-              </p>
+              <div className="mt-4 rounded-xl border border-dashed border-white/[0.08] bg-[#070B10] p-4 text-center text-sm text-[#94A3B8]">
+                {wasManuallyEmptied ? (
+                  <>
+                    All stops removed for Day {day.dayNumber}. Click{" "}
+                    <button
+                      type="button"
+                      onClick={onResetEdits}
+                      className="font-medium text-sky-300 underline hover:text-sky-200"
+                    >
+                      Reset Edits
+                    </button>{" "}
+                    to restore them.
+                  </>
+                ) : (
+                  <>
+                    No stops fit inside this day's time window. Widen the
+                    hours or click{" "}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onRegenerateWithWindows(
+                          days.map((d) => ({
+                            dayNumber: d.dayNumber,
+                            startTime: d.resolvedWindow?.startTime,
+                            endTime: d.resolvedWindow?.endTime,
+                          }))
+                        )
+                      }
+                      className="font-medium text-sky-300 underline hover:text-sky-200"
+                    >
+                      Regenerate
+                    </button>
+                    .
+                  </>
+                )}
+              </div>
             ) : (
               <DndContext
                 sensors={sensors}
@@ -541,7 +679,7 @@ export function ItineraryView({
                   items={day.stops.map((s) => s.id)}
                   strategy={verticalListSortingStrategy}
                 >
-                  <div className="mt-4">
+                  <div className="mt-4 space-y-1">
                     {day.stops.map((stop, index) => {
                       const legKey = `${day.dayNumber}-${index}`;
                       const isLegLoading =
@@ -553,7 +691,6 @@ export function ItineraryView({
                           dayNumber={day.dayNumber}
                           stop={stop}
                           index={index}
-                          isLast={index === day.stops.length - 1}
                           defaultMode={itinerary.travelMode}
                           destination={itinerary.destination}
                           copiedId={copiedId}

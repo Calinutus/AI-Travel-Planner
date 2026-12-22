@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   HydratedDay,
   HydratedItinerary,
@@ -8,9 +8,17 @@ import type {
 } from "@/lib/schemas/hydrated-itinerary";
 import type { TravelMode } from "@/lib/schemas/itinerary";
 import {
+  resolveDayTimeWindowSafe,
+  syncDayWindows,
+  validateDayWindowPair,
+  type DayTimeWindow,
+} from "@/lib/day-windows";
+import { fitDayStopsToWindow } from "@/lib/ai/plan-pipeline";
+import {
   TripConfigurator,
   type TripFormValues,
 } from "@/components/planner/TripConfigurator";
+import { DailyHoursPanel } from "@/components/planner/DailyHoursPanel";
 import { ItineraryView } from "@/components/planner/ItineraryView";
 
 const INITIAL_VALUES: TripFormValues = {
@@ -21,32 +29,8 @@ const INITIAL_VALUES: TripFormValues = {
   pace: "balanced",
   interests: ["Food", "Culture", "Architecture"],
   notes: "",
+  dayWindows: syncDayWindows([], 3),
 };
-
-function parseTimeToMinutes(hhmm: string): number | null {
-  const match = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
-  if (!match?.[1] || !match?.[2]) return null;
-  const h = Number(match[1]);
-  const m = Number(match[2]);
-  if (
-    Number.isNaN(h) ||
-    Number.isNaN(m) ||
-    h < 0 ||
-    h > 23 ||
-    m < 0 ||
-    m > 59
-  ) {
-    return null;
-  }
-  return h * 60 + m;
-}
-
-function formatMinutesToTime(totalMinutes: number): string {
-  const wrapped = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
-  const h = Math.floor(wrapped / 60);
-  const m = wrapped % 60;
-  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
-}
 
 function estimateLocalLeg(
   prev: HydratedStop,
@@ -86,75 +70,64 @@ function estimateLocalLeg(
   };
 }
 
-function ensureLegsAndSequentialTimes(
+function applyUniformDayMode(
   stops: HydratedStop[],
-  fallbackMode: TravelMode,
-  anchorStartTime = "09:30"
+  mode: TravelMode
 ): HydratedStop[] {
-  if (stops.length === 0) return [];
-  const baseMinutes = parseTimeToMinutes(anchorStartTime) ?? 570;
-  let cursor = baseMinutes;
-
   return stops.map((stop, idx) => {
-    if (idx === 0) {
-      const startStr = formatMinutesToTime(cursor);
-      cursor += stop.durationMinutes;
-      return {
-        ...stop,
-        suggestedStartTime: startStr,
-        legFromPreviousStop: null,
-      };
-    }
-
+    if (idx === 0) return { ...stop, legFromPreviousStop: null };
     const prev = stops[idx - 1];
-    const mode = stop.legFromPreviousStop?.travelMode ?? fallbackMode;
-    const leg =
-      stop.legFromPreviousStop ??
-      (prev ? estimateLocalLeg(prev, stop, mode) : null);
-
-    const travelMins = leg
-      ? Math.max(1, Math.round(leg.durationSeconds / 60))
-      : 8;
-    cursor += travelMins;
-    const startStr = formatMinutesToTime(cursor);
-    cursor += stop.durationMinutes;
-
+    const existing = stop.legFromPreviousStop;
+    const fallback = prev ? estimateLocalLeg(prev, stop, mode) : null;
     return {
       ...stop,
-      suggestedStartTime: startStr,
-      legFromPreviousStop: leg,
+      legFromPreviousStop: existing
+        ? { ...existing, travelMode: mode }
+        : fallback,
     };
   });
 }
 
-function summarizeDay(
+function refitDayToWindow(
   day: HydratedDay,
   stops: HydratedStop[],
-  totalDistanceMeters?: number
+  fallbackMode: TravelMode,
+  windowInput?: DayTimeWindow,
+  pace: HydratedItinerary["pace"] = "balanced",
+  overrideDistanceMeters?: number
 ): HydratedDay {
-  const dist =
-    typeof totalDistanceMeters === "number"
-      ? totalDistanceMeters
-      : stops.reduce(
-          (sum, s) => sum + (s.legFromPreviousStop?.distanceMeters ?? 0),
-          0
-        );
-  const activityMins = stops.reduce((sum, s) => sum + s.durationMinutes, 0);
-  const travelMins = stops.reduce(
-    (sum, s) =>
-      sum +
-      (s.legFromPreviousStop
-        ? Math.round(s.legFromPreviousStop.durationSeconds / 60)
-        : 0),
-    0
-  );
-
-  return {
-    ...day,
-    stops,
-    totalDistanceMeters: dist,
-    totalDurationMinutes: activityMins + travelMins,
-  };
+  try {
+    const targetWindow = windowInput ?? day.resolvedWindow;
+    const resolved = resolveDayTimeWindowSafe(
+      targetWindow,
+      pace,
+      day.dayNumber
+    );
+    const fitted = fitDayStopsToWindow(
+      stops,
+      fallbackMode,
+      resolved.startTime,
+      resolved.endTime
+    );
+    return {
+      ...day,
+      resolvedWindow: {
+        dayNumber: resolved.dayNumber,
+        startTime: resolved.startTime,
+        endTime: resolved.endTime,
+        availableMinutes: fitted.windowMinutes,
+        source: resolved.source,
+      },
+      stops: fitted.stops,
+      totalDurationMinutes: fitted.totalDurationMinutes,
+      totalDistanceMeters:
+        typeof overrideDistanceMeters === "number"
+          ? overrideDistanceMeters
+          : fitted.totalDistanceMeters,
+    };
+  } catch {
+    return day;
+  }
 }
 
 async function computeSingleLeg(
@@ -326,8 +299,9 @@ function TripBlueprintEmptyState() {
       </h1>
 
       <p className="mt-2.5 max-w-lg text-sm leading-relaxed text-[#94A3B8]">
-        Pick a city, set your pace and interests on the left, and we'll
-        build a verified schedule with real transit times.
+        Pick a city, set your pace and interests on the left, configure daily
+        hours on the right, and we'll build a verified schedule with real
+        transit times.
       </p>
 
       <div className="mt-7 flex flex-wrap items-center justify-center gap-2">
@@ -358,7 +332,7 @@ function RoutePlottingLoadingView({
   const progressSteps = [
     `Structuring daily neighborhoods & pacing for ${cleanDestination}`,
     "Verifying real venues, addresses & ratings on Google Places",
-    "Calculating Walk, Transit & Drive legs between stops",
+    "Calculating Walk, Transit & Drive legs & fitting daily windows",
   ];
 
   return (
@@ -397,9 +371,23 @@ function RoutePlottingLoadingView({
               strokeLinecap="round"
               className="animate-route-dash"
             />
-            <circle cx="20" cy="30" r="4" fill="#070B10" stroke="#38BDF8" strokeWidth="2" />
+            <circle
+              cx="20"
+              cy="30"
+              r="4"
+              fill="#070B10"
+              stroke="#38BDF8"
+              strokeWidth="2"
+            />
             <circle cx="105" cy="22" r="4.5" fill="#0EA5E9" />
-            <circle cx="190" cy="14" r="4" fill="#070B10" stroke="#10B981" strokeWidth="2" />
+            <circle
+              cx="190"
+              cy="14"
+              r="4"
+              fill="#070B10"
+              stroke="#10B981"
+              strokeWidth="2"
+            />
           </svg>
         </div>
 
@@ -503,17 +491,32 @@ export default function HomePage() {
   const [formValues, setFormValues] = useState<TripFormValues>(INITIAL_VALUES);
   const [lastSubmitted, setLastSubmitted] =
     useState<TripFormValues>(INITIAL_VALUES);
+  const [hoursError, setHoursError] = useState<string | null>(null);
 
+  const [tripRevision, setTripRevision] = useState(0);
   const [itinerary, setItinerary] = useState<HydratedItinerary | null>(null);
   const [mapsWarning, setMapsWarning] = useState<string | null>(null);
   const [editedDays, setEditedDays] = useState<HydratedDay[] | null>(null);
   const [hasEdits, setHasEdits] = useState(false);
+
+  const [removedStopIdsByDay, setRemovedStopIdsByDay] = useState<
+    Record<number, string[]>
+  >({});
+  const [legModeOverrides, setLegModeOverrides] = useState<
+    Record<string, TravelMode>
+  >({});
+  const [dayModeOverrides, setDayModeOverrides] = useState<
+    Record<number, TravelMode>
+  >({});
+
   const [loadingLegKey, setLoadingLegKey] = useState<string | null>(null);
   const [loadingDayNumber, setLoadingDayNumber] = useState<number | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [loadingStep, setLoadingStep] = useState<0 | 1 | 2>(0);
   const [error, setError] = useState<string | null>(null);
+
+  const requestEpochRef = useRef(0);
 
   useEffect(() => {
     if (!loading) {
@@ -528,16 +531,44 @@ export default function HomePage() {
     };
   }, [loading]);
 
+  function resetAllClientEditState() {
+    requestEpochRef.current += 1;
+    setEditedDays(null);
+    setHasEdits(false);
+    setRemovedStopIdsByDay({});
+    setLegModeOverrides({});
+    setDayModeOverrides({});
+    setLoadingLegKey(null);
+    setLoadingDayNumber(null);
+  }
+
   async function generatePlan(values: TripFormValues) {
+    resetAllClientEditState();
+    const currentEpoch = requestEpochRef.current;
+
     setLastSubmitted(values);
     setLoading(true);
     setError(null);
     setMapsWarning(null);
 
+    const exactWindows = syncDayWindows(values.dayWindows, values.days).map(
+      (entry, idx) => ({
+        dayNumber: idx + 1,
+        ...(entry.startTime?.trim()
+          ? { startTime: entry.startTime.trim() }
+          : {}),
+        ...(entry.endTime?.trim() ? { endTime: entry.endTime.trim() } : {}),
+      })
+    );
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 25_000);
+
     try {
       const response = await fetch("/api/plan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           destination: values.destination.trim(),
           days: values.days,
@@ -545,6 +576,7 @@ export default function HomePage() {
           budget: values.budget,
           pace: values.pace,
           interests: values.interests,
+          dayWindows: exactWindows,
           ...(values.notes.trim() ? { notes: values.notes.trim() } : {}),
         }),
       });
@@ -558,30 +590,104 @@ export default function HomePage() {
         throw new Error(payload.error ?? "Failed to generate itinerary");
       }
 
-      const normalizedDays = payload.itinerary.days.map((d) => {
-        const timed = ensureLegsAndSequentialTimes(
-          d.stops,
-          payload.itinerary!.travelMode,
-          d.stops[0]?.suggestedStartTime ?? "09:30"
+      if (currentEpoch !== requestEpochRef.current) return;
+
+      const planMode = payload.itinerary.travelMode;
+      const normalizedDays = payload.itinerary.days.map((d, idx) => {
+        const uniformStops = applyUniformDayMode(d.stops, planMode);
+        return refitDayToWindow(
+          d,
+          uniformStops,
+          planMode,
+          exactWindows[idx] ?? d.resolvedWindow,
+          payload.itinerary!.pace,
+          d.totalDistanceMeters
         );
-        return summarizeDay(d, timed, d.totalDistanceMeters);
       });
 
       setItinerary({ ...payload.itinerary, days: normalizedDays });
       setMapsWarning(payload.itinerary.mapsWarning ?? null);
       setEditedDays(normalizedDays);
       setHasEdits(false);
+      setTripRevision((rev) => rev + 1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unexpected error");
+      if (currentEpoch !== requestEpochRef.current) return;
+      if (err instanceof Error && err.name === "AbortError") {
+        setError("Request timed out while generating the itinerary.");
+      } else {
+        setError(err instanceof Error ? err.message : "Unexpected error");
+      }
     } finally {
-      setLoading(false);
+      clearTimeout(timeoutId);
+      if (currentEpoch === requestEpochRef.current) {
+        setLoading(false);
+      }
     }
+  }
+
+  function handleDailyHoursChange(nextWindows: DayTimeWindow[]) {
+    setFormValues((prev) => ({ ...prev, dayWindows: nextWindows }));
+
+    let firstError: string | null = null;
+    for (let i = 0; i < nextWindows.length; i++) {
+      const err = validateDayWindowPair(nextWindows[i], i + 1);
+      if (err) {
+        firstError = err;
+        break;
+      }
+    }
+    setHoursError(firstError);
+
+    if (!editedDays || !itinerary) return;
+    setEditedDays((prev) => {
+      if (!prev) return prev;
+      return prev.map((day, idx) => {
+        const candidate = nextWindows[idx];
+        if (validateDayWindowPair(candidate, day.dayNumber)) return day;
+
+        return refitDayToWindow(
+          day,
+          day.stops,
+          dayModeOverrides[day.dayNumber] ?? itinerary.travelMode,
+          candidate,
+          itinerary.pace
+        );
+      });
+    });
+    setHasEdits(true);
+  }
+
+  function handleUpdateDayWindow(dayNumber: number, nextWindow: DayTimeWindow) {
+    const nextWindows = syncDayWindows(
+      formValues.dayWindows,
+      formValues.days
+    ).map((entry, idx) =>
+      idx + 1 === dayNumber
+        ? {
+            dayNumber,
+            startTime: nextWindow.startTime,
+            endTime: nextWindow.endTime,
+          }
+        : entry
+    );
+    handleDailyHoursChange(nextWindows);
+  }
+
+  function handleRegenerateWithWindows(windows: DayTimeWindow[]) {
+    const nextValues: TripFormValues = {
+      ...formValues,
+      dayWindows: syncDayWindows(windows, formValues.days),
+    };
+    setFormValues(nextValues);
+    void generatePlan(nextValues);
   }
 
   async function refreshDayRoute(
     dayNumber: number,
     nextStops: HydratedStop[],
-    anchorStartTime: string
+    mode: TravelMode,
+    windowInput?: DayTimeWindow,
+    epoch = requestEpochRef.current
   ) {
     if (!itinerary) return;
 
@@ -603,11 +709,11 @@ export default function HomePage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          travelMode: itinerary.travelMode,
+          travelMode: mode,
           stops: pinnedPayload,
         }),
       });
-      if (!res.ok) return;
+      if (!res.ok || epoch !== requestEpochRef.current) return;
 
       const metrics = (await res.json()) as {
         totalDistanceMeters: number;
@@ -621,34 +727,38 @@ export default function HomePage() {
 
       setEditedDays((prev) => {
         if (!prev) return prev;
-        return prev.map((d) => {
+        return prev.map((d, idx) => {
           if (d.dayNumber !== dayNumber) return d;
-          const merged = nextStops.map((stop, idx) => {
-            if (idx === 0) return { ...stop, legFromPreviousStop: null };
-            const apiLeg = metrics.legsBeforeStop[idx];
-            const prevStop = nextStops[idx - 1];
-            const mode =
-              stop.legFromPreviousStop?.travelMode ?? itinerary.travelMode;
+          const merged = nextStops.map((stop, sIdx) => {
+            if (sIdx === 0) return { ...stop, legFromPreviousStop: null };
+            const apiLeg = metrics.legsBeforeStop[sIdx];
+            const prevStop = nextStops[sIdx - 1];
+            const legKey = `${dayNumber}-${sIdx}`;
+            const effectiveMode = legModeOverrides[legKey] ?? mode;
             return {
               ...stop,
               legFromPreviousStop: apiLeg
                 ? {
-                    travelMode: mode,
+                    travelMode: effectiveMode,
                     distanceMeters: apiLeg.distanceMeters,
                     distanceText: apiLeg.distanceText,
                     durationSeconds: apiLeg.durationSeconds,
                     durationText: apiLeg.durationText,
                   }
                 : (stop.legFromPreviousStop ??
-                  (prevStop ? estimateLocalLeg(prevStop, stop, mode) : null)),
+                  (prevStop
+                    ? estimateLocalLeg(prevStop, stop, effectiveMode)
+                    : null)),
             };
           });
-          const timed = ensureLegsAndSequentialTimes(
+          return refitDayToWindow(
+            d,
             merged,
-            itinerary.travelMode,
-            anchorStartTime
+            mode,
+            windowInput ?? formValues.dayWindows[idx] ?? d.resolvedWindow,
+            itinerary.pace,
+            metrics.totalDistanceMeters
           );
-          return summarizeDay(d, timed, metrics.totalDistanceMeters);
         });
       });
     } catch {
@@ -664,9 +774,10 @@ export default function HomePage() {
     if (!editedDays || !itinerary || sourceIndex === targetIndex) return;
 
     let updatedStopsForDay: HydratedStop[] | null = null;
-    let anchorStart = "09:30";
+    let activeWindow: DayTimeWindow | undefined;
+    const activeMode = dayModeOverrides[dayNumber] ?? itinerary.travelMode;
 
-    const nextDays = editedDays.map((day) => {
+    const nextDays = editedDays.map((day, idx) => {
       if (day.dayNumber !== dayNumber) return day;
       if (
         sourceIndex < 0 ||
@@ -677,38 +788,48 @@ export default function HomePage() {
         return day;
       }
 
-      anchorStart = day.stops[0]?.suggestedStartTime ?? "09:30";
+      activeWindow = formValues.dayWindows[idx] ?? day.resolvedWindow;
       const reordered = [...day.stops];
       const [moved] = reordered.splice(sourceIndex, 1);
       if (!moved) return day;
       reordered.splice(targetIndex, 0, moved);
 
-      const recomputedLegs = reordered.map((stop, idx) => {
-        if (idx === 0) return { ...stop, legFromPreviousStop: null };
-        const prev = reordered[idx - 1];
+      const recomputedLegs = reordered.map((stop, sIdx) => {
+        if (sIdx === 0) return { ...stop, legFromPreviousStop: null };
+        const prevStop = reordered[sIdx - 1];
         const mode =
-          stop.legFromPreviousStop?.travelMode ?? itinerary.travelMode;
+          legModeOverrides[`${dayNumber}-${sIdx}`] ??
+          stop.legFromPreviousStop?.travelMode ??
+          activeMode;
         return {
           ...stop,
-          legFromPreviousStop: prev
-            ? estimateLocalLeg(prev, stop, mode)
-            : (stop.legFromPreviousStop ?? null),
+          legFromPreviousStop: prevStop
+            ? estimateLocalLeg(prevStop, stop, mode)
+            : null,
         };
       });
 
-      const timed = ensureLegsAndSequentialTimes(
+      const fittedDay = refitDayToWindow(
+        day,
         recomputedLegs,
-        itinerary.travelMode,
-        anchorStart
+        activeMode,
+        activeWindow,
+        itinerary.pace
       );
-      updatedStopsForDay = timed;
-      return summarizeDay(day, timed);
+      updatedStopsForDay = fittedDay.stops;
+      return fittedDay;
     });
 
     setEditedDays(nextDays);
     setHasEdits(true);
     if (updatedStopsForDay) {
-      void refreshDayRoute(dayNumber, updatedStopsForDay, anchorStart);
+      void refreshDayRoute(
+        dayNumber,
+        updatedStopsForDay,
+        activeMode,
+        activeWindow,
+        requestEpochRef.current
+      );
     }
   }
 
@@ -716,39 +837,56 @@ export default function HomePage() {
     if (!editedDays || !itinerary) return;
 
     let updatedStopsForDay: HydratedStop[] | null = null;
-    let anchorStart = "09:30";
+    let activeWindow: DayTimeWindow | undefined;
+    const activeMode = dayModeOverrides[dayNumber] ?? itinerary.travelMode;
 
-    const nextDays = editedDays.map((day) => {
+    setRemovedStopIdsByDay((prev) => {
+      const existing = prev[dayNumber] ?? [];
+      if (existing.includes(stopId)) return prev;
+      return { ...prev, [dayNumber]: [...existing, stopId] };
+    });
+
+    const nextDays = editedDays.map((day, idx) => {
       if (day.dayNumber !== dayNumber) return day;
-      anchorStart = day.stops[0]?.suggestedStartTime ?? "09:30";
+      activeWindow = formValues.dayWindows[idx] ?? day.resolvedWindow;
       const filtered = day.stops.filter((stop) => stop.id !== stopId);
 
-      const recomputedLegs = filtered.map((stop, idx) => {
-        if (idx === 0) return { ...stop, legFromPreviousStop: null };
-        const prev = filtered[idx - 1];
+      const recomputedLegs = filtered.map((stop, sIdx) => {
+        if (sIdx === 0) return { ...stop, legFromPreviousStop: null };
+        const prevStop = filtered[sIdx - 1];
         const mode =
-          stop.legFromPreviousStop?.travelMode ?? itinerary.travelMode;
+          legModeOverrides[`${dayNumber}-${sIdx}`] ??
+          stop.legFromPreviousStop?.travelMode ??
+          activeMode;
         return {
           ...stop,
-          legFromPreviousStop: prev
-            ? estimateLocalLeg(prev, stop, mode)
-            : (stop.legFromPreviousStop ?? null),
+          legFromPreviousStop: prevStop
+            ? estimateLocalLeg(prevStop, stop, mode)
+            : null,
         };
       });
 
-      const timed = ensureLegsAndSequentialTimes(
+      const fittedDay = refitDayToWindow(
+        day,
         recomputedLegs,
-        itinerary.travelMode,
-        anchorStart
+        activeMode,
+        activeWindow,
+        itinerary.pace
       );
-      updatedStopsForDay = timed;
-      return summarizeDay(day, timed);
+      updatedStopsForDay = fittedDay.stops;
+      return fittedDay;
     });
 
     setEditedDays(nextDays);
     setHasEdits(true);
     if (updatedStopsForDay) {
-      void refreshDayRoute(dayNumber, updatedStopsForDay, anchorStart);
+      void refreshDayRoute(
+        dayNumber,
+        updatedStopsForDay,
+        activeMode,
+        activeWindow,
+        requestEpochRef.current
+      );
     }
   }
 
@@ -766,37 +904,60 @@ export default function HomePage() {
     if (!prevStop || !currStop) return;
 
     const legKey = `${dayNumber}-${stopIndex}`;
+    const epoch = requestEpochRef.current;
+    setLegModeOverrides((prev) => ({ ...prev, [legKey]: mode }));
     setLoadingLegKey(legKey);
 
     try {
       const nextLeg = await computeSingleLeg(prevStop, currStop, mode);
-      const anchorStart = targetDay.stops[0]?.suggestedStartTime ?? "09:30";
+      if (epoch !== requestEpochRef.current) return;
 
       setEditedDays((prev) => {
         if (!prev) return prev;
-        return prev.map((d) => {
+        return prev.map((d, idx) => {
           if (d.dayNumber !== dayNumber) return d;
-          const updatedStops = d.stops.map((stop, idx) =>
-            idx === stopIndex ? { ...stop, legFromPreviousStop: nextLeg } : stop
+          const updatedStops = d.stops.map((stop, sIdx) =>
+            sIdx === stopIndex ? { ...stop, legFromPreviousStop: nextLeg } : stop
           );
-          const timed = ensureLegsAndSequentialTimes(
+          return refitDayToWindow(
+            d,
             updatedStops,
-            itinerary.travelMode,
-            anchorStart
+            dayModeOverrides[dayNumber] ?? itinerary.travelMode,
+            formValues.dayWindows[idx] ?? d.resolvedWindow,
+            itinerary.pace
           );
-          return summarizeDay(d, timed);
         });
       });
       setHasEdits(true);
     } finally {
-      setLoadingLegKey((prev) => (prev === legKey ? null : prev));
+      if (epoch === requestEpochRef.current) {
+        setLoadingLegKey((prev) => (prev === legKey ? null : prev));
+      }
     }
   }
 
   async function handleChangeDayMode(dayNumber: number, mode: TravelMode) {
     if (!editedDays || !itinerary) return;
     const targetDay = editedDays.find((d) => d.dayNumber === dayNumber);
-    if (!targetDay || targetDay.stops.length < 2) return;
+    if (!targetDay) return;
+
+    const epoch = requestEpochRef.current;
+
+    setDayModeOverrides((prev) => ({ ...prev, [dayNumber]: mode }));
+    setLegModeOverrides((prev) => {
+      const next: Record<string, TravelMode> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (!k.startsWith(`${dayNumber}-`)) {
+          next[k] = v;
+        }
+      }
+      return next;
+    });
+
+    if (targetDay.stops.length < 2) {
+      setHasEdits(true);
+      return;
+    }
 
     setLoadingDayNumber(dayNumber);
     try {
@@ -807,40 +968,60 @@ export default function HomePage() {
           return { stopId: currStop.id, leg: nextLeg };
         })
       );
+      if (epoch !== requestEpochRef.current) return;
 
       const legByStopId = new Map(
         legUpdates.map((item) => [item.stopId, item.leg])
       );
-      const anchorStart = targetDay.stops[0]?.suggestedStartTime ?? "09:30";
 
       setEditedDays((prev) => {
         if (!prev) return prev;
-        return prev.map((d) => {
+        return prev.map((d, idx) => {
           if (d.dayNumber !== dayNumber) return d;
-          const updatedStops = d.stops.map((stop, idx) => {
-            if (idx === 0) return { ...stop, legFromPreviousStop: null };
+          const updatedStops = d.stops.map((stop, sIdx) => {
+            if (sIdx === 0) return { ...stop, legFromPreviousStop: null };
             const updatedLeg = legByStopId.get(stop.id);
             return updatedLeg
-              ? { ...stop, legFromPreviousStop: updatedLeg }
-              : stop;
+              ? {
+                  ...stop,
+                  legFromPreviousStop: { ...updatedLeg, travelMode: mode },
+                }
+              : {
+                  ...stop,
+                  legFromPreviousStop: stop.legFromPreviousStop
+                    ? { ...stop.legFromPreviousStop, travelMode: mode }
+                    : null,
+                };
           });
-          const timed = ensureLegsAndSequentialTimes(
+          return refitDayToWindow(
+            d,
             updatedStops,
-            itinerary.travelMode,
-            anchorStart
+            mode,
+            formValues.dayWindows[idx] ?? d.resolvedWindow,
+            itinerary.pace
           );
-          return summarizeDay(d, timed);
         });
       });
       setHasEdits(true);
     } finally {
-      setLoadingDayNumber((prev) => (prev === dayNumber ? null : prev));
+      if (epoch === requestEpochRef.current) {
+        setLoadingDayNumber((prev) => (prev === dayNumber ? null : prev));
+      }
     }
   }
 
   function handleResetEdits() {
     if (!itinerary) return;
-    setEditedDays(itinerary.days);
+    requestEpochRef.current += 1;
+    const planMode = itinerary.travelMode;
+    const restored = itinerary.days.map((d) => ({
+      ...d,
+      stops: applyUniformDayMode(d.stops, planMode),
+    }));
+    setEditedDays(restored);
+    setRemovedStopIdsByDay({});
+    setLegModeOverrides({});
+    setDayModeOverrides({});
     setHasEdits(false);
   }
 
@@ -849,7 +1030,7 @@ export default function HomePage() {
   return (
     <div className="cartographic-canvas min-h-screen text-[#F8FAFC]">
       <header className="border-b border-white/[0.08] bg-[#070B10]/70 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6 lg:px-8">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-sky-400/25 bg-[#0E131B] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06)]">
               <svg
@@ -888,26 +1069,35 @@ export default function HomePage() {
             </div>
           </div>
 
-          <div className="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-[#0E131B]/90 px-3 py-1 text-[11px] font-medium text-slate-300 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)]">
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-[#0E131B]/90 px-3 py-1 text-[11px] font-medium text-slate-300 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)]">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            <span>Gemini AI · Google Places · Live Routes</span>
+            <span>Gemini AI</span>
+            <span aria-hidden="true" className="text-slate-500">
+              ·
+            </span>
+            <span>Google Places</span>
+            <span aria-hidden="true" className="text-slate-500">
+              ·
+            </span>
+            <span>Live Routes</span>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-7 sm:px-6 lg:px-8">
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[360px_minmax(0,1fr)]">
+      <main className="mx-auto max-w-[1440px] px-4 py-7 sm:px-6 lg:px-8">
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[300px_minmax(0,1fr)_280px]">
           <aside className="lg:sticky lg:top-6 lg:self-start">
             <TripConfigurator
               values={formValues}
               loading={loading}
               hasItinerary={itinerary !== null}
+              externalError={hoursError}
               onChange={setFormValues}
               onSubmit={generatePlan}
             />
           </aside>
 
-          <div className="min-w-0 space-y-4">
+          <div className="order-3 min-w-0 space-y-4 lg:order-none">
             {mapsWarning && (
               <div className="animate-panel-enter rounded-2xl border border-amber-400/30 bg-amber-500/10 p-4 text-xs text-amber-200">
                 {mapsWarning}
@@ -927,16 +1117,22 @@ export default function HomePage() {
                 step={loadingStep}
               />
             ) : itinerary ? (
-              <div key={itinerary.tripTitle} className="animate-panel-enter">
+              <div
+                key={`${itinerary.id}-${tripRevision}`}
+                className="animate-panel-enter"
+              >
                 <ItineraryView
                   itinerary={itinerary}
                   days={activeDays}
+                  removedStopIdsByDay={removedStopIdsByDay}
                   loadingLegKey={loadingLegKey}
                   loadingDayNumber={loadingDayNumber}
                   onReorderStop={handleReorderStop}
                   onRemoveStop={handleRemoveStop}
                   onChangeLegMode={handleChangeLegMode}
                   onChangeDayMode={handleChangeDayMode}
+                  onUpdateDayWindow={handleUpdateDayWindow}
+                  onRegenerateWithWindows={handleRegenerateWithWindows}
                   onResetEdits={handleResetEdits}
                   hasEdits={hasEdits}
                 />
@@ -945,6 +1141,17 @@ export default function HomePage() {
               <TripBlueprintEmptyState />
             )}
           </div>
+
+          <aside className="order-2 lg:order-none lg:sticky lg:top-6 lg:self-start">
+            <DailyHoursPanel
+              days={formValues.days}
+              pace={formValues.pace}
+              windows={formValues.dayWindows}
+              disabled={loading}
+              onValidationChange={setHoursError}
+              onChange={handleDailyHoursChange}
+            />
+          </aside>
         </div>
       </main>
     </div>

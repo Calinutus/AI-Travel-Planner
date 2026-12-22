@@ -12,16 +12,13 @@ export type Pace = z.infer<typeof PaceSchema>;
 export const MAX_INTERESTS = 12;
 export const MAX_NOTES_LENGTH = 200;
 
+export const TIME_HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+
 const URL_OR_DOMAIN_REGEX =
   /(https?:\/\/|www\.|\b[a-z0-9-]+\.(com|net|org|io|ro|eu|co|ai|gov|edu)\b)/i;
 
-// Unicode letters, spaces, hyphens, and & only
 const INTEREST_TAG_REGEX = /^[\p{L}\s&-]+$/u;
-
-// Unicode letters, spaces, hyphens, apostrophes, periods, and commas
 const DESTINATION_REGEX = /^[\p{L}\s'.,-]+$/u;
-
-// Control chars (excluding standard newline/tab) or obvious prompt-injection delimiters
 const CONTROL_CHARS_REGEX = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 const INJECTION_PATTERN_REGEX =
   /(<\s*\/?\s*(system|assistant|user|instruction)\s*>|```|\bignore\s+(all\s+)?(previous|prior|above)\s+instructions?\b)/i;
@@ -100,6 +97,31 @@ export function validateNotesInput(raw: string | undefined): string | null {
   return null;
 }
 
+const OptionalTimeHHMMSchema = z
+  .string()
+  .trim()
+  .transform((val) => (val === "" ? undefined : val))
+  .optional()
+  .refine(
+    (val) => val === undefined || TIME_HHMM_REGEX.test(val),
+    "Time must be in 24-hour HH:MM format."
+  );
+
+export const DayTimeWindowSchema = z
+  .object({
+    dayNumber: z.number().int().min(1).max(7).optional(),
+    startTime: OptionalTimeHHMMSchema,
+    endTime: OptionalTimeHHMMSchema,
+  })
+  .refine(
+    (entry) => {
+      if (!entry.startTime || !entry.endTime) return true;
+      return entry.endTime > entry.startTime;
+    },
+    { message: "End must be later than Start." }
+  );
+export type DayTimeWindowInput = z.infer<typeof DayTimeWindowSchema>;
+
 export const InterestTagSchema = z
   .string()
   .transform(normalizeWhitespace)
@@ -152,6 +174,7 @@ export const TripRequestSchema = z.object({
         ctx.addIssue({ code: z.ZodIssueCode.custom, message: err });
       }
     }),
+  dayWindows: z.array(DayTimeWindowSchema).max(7).optional(),
 });
 export type TripRequest = z.infer<typeof TripRequestSchema>;
 
@@ -181,7 +204,7 @@ export const AIPlannedDaySchema = z.object({
   dayNumber: z.number().int().min(1).max(7),
   theme: z.string().min(3).max(80),
   neighborhoodFocus: z.string().min(2).max(80),
-  stops: z.array(AIPlannedStopSchema).min(2).max(6),
+  stops: z.array(AIPlannedStopSchema).min(1).max(6),
 });
 export type AIPlannedDay = z.infer<typeof AIPlannedDaySchema>;
 
